@@ -114,6 +114,10 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   worktree: ConfigWorktree.Info.pipe(optional).annotate({
     description: "Directory defaults for local worktree creation",
   }),
+  project_containers: Schema.String.pipe(Schema.Array, optional).annotate({
+    description:
+      "Directories whose direct subdirectories become independent projects instead of inheriting a parent repository",
+  }),
   warming: ConfigWarming.Warming.pipe(optional).annotate({
     description: "Keep recently active sessions warm with transient model requests (default: false)",
   }),

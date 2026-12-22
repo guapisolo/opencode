@@ -85,6 +85,17 @@ describe("Config.Entry", () => {
     expect(() => decode({ worktree: { directory: " " } })).toThrow()
     expect(() => decode({ worktree: { directory: false } })).toThrow()
   })
+
+  test("accepts project_containers string arrays and omits them when absent", () => {
+    const decode = Schema.decodeUnknownSync(Config.Info)
+    const input = { project_containers: ["~/workspace", "/srv/repos"] }
+    expect(Schema.encodeSync(Config.Info)(decode(input))).toEqual(input)
+    expect(Schema.encodeSync(Config.Info)(new Config.Info({ project_containers: undefined }))).not.toHaveProperty(
+      "project_containers",
+    )
+    expect(() => decode({ project_containers: "~/workspace" })).toThrow()
+    expect(() => decode({ project_containers: [123] })).toThrow()
+  })
   test("round-trips canonical provider IDs without changing config keys", () => {
     const input = { providers: { "console-anthropic": { canonical: "anthropic" } } }
     const decoded = Schema.decodeUnknownSync(Config.Info)(input)

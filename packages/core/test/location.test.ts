@@ -19,6 +19,7 @@ const projectLayer = Layer.succeed(
     list: () => Effect.succeed([]),
     update: () => Effect.die("not implemented"),
     activate: () => Effect.void,
+    boundary: () => Effect.undefined,
     sweep: () => Effect.void,
     resolve: () =>
       Effect.succeed({

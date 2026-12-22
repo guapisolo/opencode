@@ -101,6 +101,7 @@ describe("node build", () => {
           list: () => Effect.succeed([]),
           update: () => Effect.die("not implemented"),
           activate: () => Effect.void,
+          boundary: () => Effect.undefined,
           sweep: () => Effect.void,
           resolve: (directory) => Effect.succeed({ id: Project.ID.global, directory, canonical: directory }),
         })
