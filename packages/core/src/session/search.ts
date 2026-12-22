@@ -1,19 +1,33 @@
 export * as SessionSearch from "./search.js"
 
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, sql, type SQL } from "drizzle-orm"
-import { Context, DateTime, Effect, Layer, Schema } from "effect"
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, not, notInArray, sql, type SQL } from "drizzle-orm"
+import { Context, DateTime, Effect, Layer, Option, Schema } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { FSUtil } from "@opencode/util/fs-util"
+import { Global } from "@opencode/util/global"
 import { optional } from "@opencode/schema/schema"
 import { Project } from "@opencode/schema/project"
 import { Session } from "@opencode/schema/session"
 import type { Tool } from "@opencode/schema/tool"
 import { Database } from "../database/database.js"
+import { EnvironmentHost } from "../environment/host.js"
+import { ProjectIsolation } from "../project/isolation.js"
+import { ProjectTable } from "../project/sql.js"
 import { SessionHistory } from "./history.js"
 import { SessionMessage } from "./message.js"
 import { SessionSearchIndex } from "./search-index.js"
 import { SessionMessageTable, SessionTable } from "./sql.js"
 
 type DatabaseService = Database.Interface["db"]
+
+interface AccessEnv {
+  readonly db: DatabaseService
+  readonly fs: FSUtil.Interface
+  readonly global: Global.Interface
+  readonly local: boolean
+}
+
+const SQL_IN_CHUNK = 400
 
 /** Characters of context on each side of a snippet's match. */
 const SNIPPET_CONTEXT = 120
@@ -127,6 +141,14 @@ export const ReadOutput = Schema.Struct({
 })
 export type ReadOutput = typeof ReadOutput.Type
 
+export interface Caller {
+  readonly projectID: Project.ID
+  readonly directory: string
+  readonly projectDirectory?: string
+  readonly canonicalDirectory?: string
+  readonly isolatedProjects?: ReadonlyArray<string>
+}
+
 interface SearchInput {
   readonly query?: string
   /** Only sessions in this project. Ignored when `sessionID` or `directory` is set. */
@@ -139,6 +161,7 @@ interface SearchInput {
   readonly until?: string
   readonly limit?: number
   readonly offset?: number
+  readonly caller?: Caller
 }
 
 interface ReadInput {
@@ -147,6 +170,7 @@ interface ReadInput {
   readonly direction?: "around" | "before" | "after"
   readonly limit?: number
   readonly full?: boolean
+  readonly caller?: Caller
 }
 
 interface Interface {
@@ -160,17 +184,21 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
+    const fs = yield* FSUtil.Service
+    const global = yield* Global.Service
+    const host = Option.getOrUndefined(yield* Effect.serviceOption(EnvironmentHost.Service))
+    const env: AccessEnv = { db, fs, global, local: host?.available ?? true }
 
     const search = Effect.fn("SessionSearch.search")(function* (input: SearchInput = {}) {
       const range = parseDateRange(input.since, input.until)
       if (range instanceof InvalidDateError) return yield* range
       const query = input.query?.trim()
-      if (!query) return yield* listSessions(db, input, range)
-      return yield* searchSessions(db, { ...input, query }, range)
+      if (!query) return yield* listSessions(env, input, range)
+      return yield* searchSessions(env, { ...input, query }, range)
     })
 
     const read = Effect.fn("SessionSearch.read")(function* (input: ReadInput) {
-      return yield* readSession(db, input)
+      return yield* readSession(env, input)
     })
 
     return Service.of({ search, read })
@@ -180,11 +208,11 @@ export const layer = Layer.effect(
 export const node = makeGlobalNode({
   service: Service,
   layer,
-  deps: [Database.node],
+  deps: [Database.node, FSUtil.node, Global.node, EnvironmentHost.node],
 })
 
 const listSessions = Effect.fnUntraced(function* (
-  db: DatabaseService,
+  env: AccessEnv,
   input: SearchInput,
   range: DateRange,
 ): Effect.fn.Return<SearchOutput> {
@@ -198,10 +226,13 @@ const listSessions = Effect.fnUntraced(function* (
   })
   if (range.since !== undefined) conditions.push(gte(SessionTable.time_updated, range.since))
   if (range.until !== undefined) conditions.push(lte(SessionTable.time_updated, range.until))
-  const rows = yield* db
+  const access = input.caller ? yield* buildAccessFilter(env, input.caller, conditions) : undefined
+  if (access?.empty) return { next: null, items: [] }
+  const effective = [...conditions, ...(access?.conditions ?? [])]
+  const rows = yield* env.db
     .select()
     .from(SessionTable)
-    .where(conditions.length > 0 ? and(...conditions) : undefined)
+    .where(effective.length > 0 ? and(...effective) : undefined)
     .orderBy(desc(SessionTable.time_updated), desc(SessionTable.id))
     .limit(limit + 1)
     .offset(offset)
@@ -214,10 +245,11 @@ const listSessions = Effect.fnUntraced(function* (
 })
 
 const searchSessions = Effect.fnUntraced(function* (
-  db: DatabaseService,
+  env: AccessEnv,
   input: SearchInput & { readonly query: string },
   range: DateRange,
 ): Effect.fn.Return<SearchOutput, IndexUnavailableError> {
+  const db = env.db
   // SQLite's FTS5 MATCH parser truncates at NUL mid-quote, leaving quoted terms unterminated.
   const query = input.query.replaceAll("\0", " ")
   const expression = matchQuery(SessionSearchIndex.foldText(query))
@@ -225,12 +257,14 @@ const searchSessions = Effect.fnUntraced(function* (
 
   const limit = clamp(input.limit ?? 5, 1, 20)
   const hitLimit = Math.min(400, Math.max(100, limit * 20))
-  const filters = sessionConditions({
+  const baseFilters = sessionConditions({
     sessionID: input.sessionID,
     projectID: input.sessionID || input.directory ? undefined : input.projectID,
     directory: input.directory,
     subagents: input.sessionID ? true : (input.subagents ?? true),
   })
+  const access = input.caller ? yield* buildAccessFilter(env, input.caller, baseFilters) : undefined
+  const filters = access?.empty ? [...baseFilters, sql`1 = 0`] : [...baseFilters, ...(access?.conditions ?? [])]
   const recent = input.sort === "recent"
   const needsTime = recent || range.since !== undefined || range.until !== undefined
   if (range.since !== undefined) filters.push(sql`coalesce(m.time_created, session_v2.time_created) >= ${range.since}`)
@@ -352,16 +386,24 @@ const searchSessions = Effect.fnUntraced(function* (
  * returned, so passing one back with the same direction never repeats a message.
  */
 const readSession = Effect.fnUntraced(function* (
-  db: DatabaseService,
+  env: AccessEnv,
   input: ReadInput,
 ): Effect.fn.Return<ReadOutput, SessionNotFoundError | MessageNotFoundError> {
-  const session = yield* db
-    .select()
+  const db = env.db
+  const target = yield* db
+    .select({ session: SessionTable, worktree: ProjectTable.worktree })
     .from(SessionTable)
+    .leftJoin(ProjectTable, eq(ProjectTable.id, SessionTable.project_id))
     .where(eq(SessionTable.id, input.sessionID))
     .get()
     .pipe(Effect.orDie)
-  if (!session) return yield* new SessionNotFoundError({ sessionID: input.sessionID })
+  if (!target) return yield* new SessionNotFoundError({ sessionID: input.sessionID })
+
+  if (input.caller) {
+    const allowed = yield* canReadTarget(env, input.caller, target.session, target.worktree ?? undefined)
+    if (!allowed) return yield* new SessionNotFoundError({ sessionID: input.sessionID })
+  }
+  const session = target.session
 
   const full = input.full === true
   const visible = full ? VISIBLE_WITH_SYSTEM : VISIBLE_TYPES
@@ -810,6 +852,134 @@ function cap(text: string | undefined, max: number) {
   if (!text) return undefined
   if (text.length <= max) return text
   return `${text.slice(0, max)}… [${text.length - max} more chars]`
+}
+
+const buildAccessFilter = Effect.fnUntraced(function* (
+  env: AccessEnv,
+  caller: Caller,
+  baseConditions: ReadonlyArray<SQL>,
+) {
+  const resolvedIsolatedRoots = yield* ProjectIsolation.resolveConfiguredRoots(
+    env.fs,
+    env.global.home,
+    caller.isolatedProjects ?? [],
+    env.local,
+  )
+  const ndaCache = new Map<string, boolean>()
+  const callerIdentity = yield* ProjectIsolation.classifyScope(env.fs, env.global, {
+    projectID: caller.projectID,
+    directory: caller.directory,
+    projectDirectory: caller.projectDirectory,
+    canonicalDirectory: caller.canonicalDirectory,
+    resolvedIsolatedRoots,
+    local: env.local,
+    ndaCache,
+  })
+
+  const candidates = yield* env.db
+    .selectDistinct({
+      projectID: SessionTable.project_id,
+      directory: SessionTable.directory,
+      worktree: ProjectTable.worktree,
+    })
+    .from(SessionTable)
+    .leftJoin(ProjectTable, eq(ProjectTable.id, SessionTable.project_id))
+    .where(baseConditions.length > 0 ? and(...baseConditions) : undefined)
+    .all()
+    .pipe(Effect.orDie)
+
+  const allowedByProject = new Set<Project.ID>()
+  const blockedByProject = new Map<Project.ID, string[]>()
+  let allowedCount = 0
+
+  for (const candidate of candidates) {
+    const target = yield* ProjectIsolation.classifyScope(env.fs, env.global, {
+      projectID: candidate.projectID,
+      directory: candidate.directory,
+      projectDirectory: candidate.worktree ?? undefined,
+      canonicalDirectory: candidate.worktree ?? undefined,
+      resolvedIsolatedRoots,
+      local: env.local,
+      ndaCache,
+    })
+    if (ProjectIsolation.canAccess(callerIdentity, target)) {
+      allowedCount += 1
+      allowedByProject.add(candidate.projectID)
+      continue
+    }
+    const list = blockedByProject.get(candidate.projectID)
+    if (list) {
+      list.push(candidate.directory)
+      continue
+    }
+    blockedByProject.set(candidate.projectID, [candidate.directory])
+  }
+
+  if (allowedCount === 0) return { empty: true, conditions: [] as SQL[] }
+  if (blockedByProject.size === 0) return { empty: false, conditions: [] as SQL[] }
+
+  const fullyBlockedProjects: Project.ID[] = []
+  const partialBlocks: Array<{ readonly projectID: Project.ID; readonly directories: ReadonlyArray<string> }> = []
+  for (const [projectID, directories] of blockedByProject) {
+    if (!allowedByProject.has(projectID)) {
+      fullyBlockedProjects.push(projectID)
+      continue
+    }
+    partialBlocks.push({ projectID, directories })
+  }
+
+  const conditions: SQL[] = []
+  for (const chunk of chunks(fullyBlockedProjects, SQL_IN_CHUNK)) {
+    conditions.push(notInArray(SessionTable.project_id, chunk))
+  }
+  for (const entry of partialBlocks) {
+    for (const chunk of chunks(entry.directories, SQL_IN_CHUNK)) {
+      const clause = and(eq(SessionTable.project_id, entry.projectID), inArray(SessionTable.directory, chunk))
+      const negated = clause ? not(clause) : undefined
+      if (negated) conditions.push(negated)
+    }
+  }
+  return { empty: false, conditions }
+})
+
+const canReadTarget = Effect.fnUntraced(function* (
+  env: AccessEnv,
+  caller: Caller,
+  target: typeof SessionTable.$inferSelect,
+  worktree: string | undefined,
+) {
+  const resolvedIsolatedRoots = yield* ProjectIsolation.resolveConfiguredRoots(
+    env.fs,
+    env.global.home,
+    caller.isolatedProjects ?? [],
+    env.local,
+  )
+  const ndaCache = new Map<string, boolean>()
+  const callerIdentity = yield* ProjectIsolation.classifyScope(env.fs, env.global, {
+    projectID: caller.projectID,
+    directory: caller.directory,
+    projectDirectory: caller.projectDirectory,
+    canonicalDirectory: caller.canonicalDirectory,
+    resolvedIsolatedRoots,
+    local: env.local,
+    ndaCache,
+  })
+  const targetIdentity = yield* ProjectIsolation.classifyScope(env.fs, env.global, {
+    projectID: target.project_id,
+    directory: target.directory,
+    projectDirectory: worktree,
+    canonicalDirectory: worktree,
+    resolvedIsolatedRoots,
+    local: env.local,
+    ndaCache,
+  })
+  return ProjectIsolation.canAccess(callerIdentity, targetIdentity)
+})
+
+function chunks<T>(items: ReadonlyArray<T>, size: number): T[][] {
+  const result: T[][] = []
+  for (let i = 0; i < items.length; i += size) result.push(items.slice(i, i + size))
+  return result
 }
 
 function clamp(value: number, min: number, max: number) {
