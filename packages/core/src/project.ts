@@ -1,15 +1,19 @@
 export * as Project from "./project.js"
 
-import { Cache, Context, Duration, Effect, Layer, Schedule, Schema, Scope } from "effect"
+import { Cache, Context, Duration, Effect, Layer, Option, Schedule, Schema, Scope } from "effect"
 import { ChildProcess } from "effect/process"
 import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm"
+import { type ParseError, parse } from "jsonc-parser"
 import path, { type PlatformPath } from "path"
 import { AbsolutePath } from "./schema.js"
 import { Bus } from "./bus.js"
+import { ConfigVariable } from "./config/variable.js"
 import { Database } from "./database/database.js"
 import { EnvironmentHost } from "./environment/host.js"
 import { Worktree } from "@opencode/schema/worktree"
 import { FSUtil } from "@opencode/util/fs-util"
+import { sameDirectory } from "@opencode/util/path"
+import { isRecord } from "@opencode/util/record"
 import { Git } from "./git.js"
 import { AppProcess } from "@opencode/util/process"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -49,6 +53,52 @@ export interface Resolved {
   readonly vcs?: Vcs
 }
 
+/**
+ * Returns the direct child directory of the deepest configured container strictly
+ * enclosing `directory`, or `undefined` when `directory` is a container root or outside all containers.
+ */
+export function containerBoundary(
+  directory: AbsolutePath,
+  containers: readonly AbsolutePath[],
+  rules: Pick<PlatformPath, "isAbsolute" | "join" | "relative" | "resolve" | "sep"> = path,
+): AbsolutePath | undefined {
+  const target = rules.resolve(directory)
+  const matches = containers.flatMap((container) => {
+    const root = rules.resolve(container)
+    const relative = rules.relative(root, target)
+    if (!relative || rules.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${rules.sep}`))
+      return []
+    const sep = relative.indexOf(rules.sep)
+    const first = sep === -1 ? relative : relative.slice(0, sep)
+    return [{ root, boundary: AbsolutePath.make(rules.join(root, first)) }]
+  })
+  return matches.reduce<(typeof matches)[number] | undefined>(
+    (best, match) => (!best || match.root.length > best.root.length ? match : best),
+    undefined,
+  )?.boundary
+}
+
+function expandContainerPath(entry: string, home: string) {
+  const trimmed = entry.trim()
+  if (!trimmed) return undefined
+  const normalized = FSUtil.windowsPath(trimmed)
+  const expanded =
+    normalized === "~"
+      ? home
+      : normalized.startsWith("~/") || (process.platform === "win32" && normalized.startsWith("~\\"))
+        ? path.join(home, normalized.slice(2))
+        : normalized
+  if (!path.isAbsolute(expanded)) return undefined
+  return path.resolve(expanded)
+}
+
+function parseContainers(text: string): readonly string[] | undefined {
+  const errors: ParseError[] = []
+  const parsed: unknown = parse(ConfigVariable.substituteEnv(text), errors, { allowTrailingComma: true })
+  if (errors.length || !isRecord(parsed) || !Array.isArray(parsed.project_containers)) return undefined
+  return parsed.project_containers.filter((item): item is string => typeof item === "string")
+}
+
 // Keep this filesystem-only; permission checks use it and should not execute VCS commands.
 export const root = Effect.fn("Project.root")(
   function* (
@@ -56,11 +106,13 @@ export const root = Effect.fn("Project.root")(
     input: AbsolutePath,
     markers: readonly string[] = [".git", ".hg"],
     rules: Pick<PlatformPath, "dirname" | "join"> = path,
+    stop?: AbsolutePath,
   ) {
     for (let current: string = input; ; current = rules.dirname(current)) {
       for (const marker of markers) {
         if (yield* fs.exists(rules.join(current, marker))) return AbsolutePath.make(current)
       }
+      if (stop && sameDirectory(stop, current)) return undefined
       if (rules.dirname(current) === current) return undefined
     }
   },
@@ -80,9 +132,13 @@ const SWEEP_INTERVAL = Duration.hours(1)
 
 export interface Options {
   readonly now?: () => number
+  readonly containers?: readonly string[]
 }
 
 const Now = Context.Reference<() => number>("@opencode/Project/Now", { defaultValue: () => Date.now })
+const Containers = Context.Reference<readonly string[] | undefined>("@opencode/Project/Containers", {
+  defaultValue: () => undefined,
+})
 
 export interface ListInput {
   /** Includes archived Projects when true. */
@@ -108,6 +164,8 @@ export interface Interface {
   readonly activate: (projectID: ID, options?: ActivateOptions) => Effect.Effect<void>
   /** Resolves the owning Project, persisting it unless `persist` is false. */
   readonly resolve: (input: AbsolutePath, options?: ResolveOptions) => Effect.Effect<Resolved>
+  /** Returns the container stop boundary enclosing `directory`, if any. */
+  readonly boundary: (directory: AbsolutePath) => Effect.Effect<AbsolutePath | undefined>
   /** Archives Projects whose known directories are all gone; resolving a Project unarchives it. */
   readonly sweep: () => Effect.Effect<void>
 }
@@ -144,6 +202,7 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const now = yield* Now
+    const configuredContainers = yield* Containers
     const fs = yield* FSUtil.Service
     const git = yield* Git.Service
     const proc = yield* AppProcess.Service
@@ -154,6 +213,84 @@ const layer = Layer.effect(
     const hostLocal = host.available
     const global = yield* Global.Service
     const scratchRoot = path.join(yield* fs.resolve(global.data), "scratch")
+    const globalConfigFiles = ["opencode.json", "opencode.jsonc"].map((name) => path.join(global.config, name))
+    let cachedConfig: { readonly stamp: string; readonly raw: readonly string[] } | undefined
+
+    const statStamp = (filepath: string) =>
+      fs.stat(filepath).pipe(
+        Effect.map((info) =>
+          [info.type, Option.getOrUndefined(info.ino), info.size, Option.getOrUndefined(info.mtime)?.getTime()].join(
+            ":",
+          ),
+        ),
+        Effect.orElseSucceed(() => "missing"),
+      )
+
+    const readGlobalContainers = Effect.fnUntraced(function* () {
+      const stamps = yield* Effect.forEach(globalConfigFiles, statStamp, { concurrency: "unbounded" })
+      const stamp = stamps.join("\u0000")
+      if (cachedConfig?.stamp === stamp) return cachedConfig.raw
+      const lists = yield* Effect.forEach(
+        globalConfigFiles.filter((_, index) => stamps[index] !== "missing"),
+        (filepath) =>
+          fs.readFileStringSafe(filepath).pipe(
+            Effect.map((text) => (text === undefined ? undefined : parseContainers(text))),
+            Effect.orElseSucceed(() => undefined),
+          ),
+        { concurrency: "unbounded" },
+      )
+      const raw = lists.findLast((list) => list !== undefined) ?? []
+      cachedConfig = { stamp, raw }
+      return raw
+    })
+
+    const loadContainers = Effect.fnUntraced(function* () {
+      const raw = configuredContainers ?? (yield* readGlobalContainers())
+      const resolved = yield* Effect.forEach(
+        raw,
+        (entry) =>
+          Effect.gen(function* () {
+            const expanded = expandContainerPath(entry, global.home)
+            if (!expanded) return undefined
+            if (!(yield* fs.isDir(expanded))) return undefined
+            return AbsolutePath.make(yield* fs.resolve(expanded))
+          }),
+        { concurrency: "unbounded" },
+      )
+      return resolved.filter((entry): entry is AbsolutePath => entry !== undefined)
+    })
+
+    const resolveNearest = Effect.fnUntraced(function* (input: string) {
+      const suffix: string[] = []
+      for (let current = path.resolve(input); ; ) {
+        const real = yield* fs.realPath(current).pipe(Effect.orElseSucceed(() => undefined))
+        if (real !== undefined) return suffix.length ? path.join(real, ...suffix.toReversed()) : real
+        const parent = path.dirname(current)
+        if (parent === current) return path.resolve(input)
+        suffix.push(path.basename(current))
+        current = parent
+      }
+    })
+
+    const boundary = Effect.fn("Project.boundary")(function* (input: AbsolutePath) {
+      if (!hostLocal) return undefined
+      const containers = yield* loadContainers()
+      if (containers.length === 0) return undefined
+      const direct = containerBoundary(input, containers)
+      if (direct) return direct
+      const real = AbsolutePath.make(yield* resolveNearest(input))
+      if (sameDirectory(real, input)) return undefined
+      const target = containerBoundary(real, containers)
+      if (!target) return undefined
+      for (let current: string = path.resolve(input); ; ) {
+        const currentReal = yield* resolveNearest(current)
+        if (sameDirectory(currentReal, target)) return AbsolutePath.make(current)
+        const parent = path.dirname(current)
+        if (parent === current) return AbsolutePath.make(current)
+        if (!FSUtil.contains(target, yield* resolveNearest(parent))) return AbsolutePath.make(current)
+        current = parent
+      }
+    })
 
     const directoryID = (directory: AbsolutePath) => ID.make(Hash.fast(`directory:${directory}`))
     const announcing = new Set<string>()
@@ -241,10 +378,14 @@ const layer = Layer.effect(
             )
             .all()
             .pipe(Effect.orDie)
+          const resolvedContainers = markerless.length ? yield* loadContainers() : []
           const adopted = yield* Effect.filter(markerless, (candidate) =>
             Effect.gen(function* () {
               if (candidate.id === item.projectID) return false
               if (!FSUtil.contains(directory, candidate.directory)) return false
+              const candidateDirectory = AbsolutePath.make(yield* fs.resolve(candidate.directory))
+              const candidateStop = containerBoundary(candidateDirectory, resolvedContainers)
+              if (candidateStop && !FSUtil.contains(candidateStop, directory)) return false
               const found = yield* fs
                 .up({ targets: [".git", ".hg"], start: candidate.directory, stop: directory, mode: "first" })
                 .pipe(Effect.orElseSucceed(() => []))
@@ -471,7 +612,8 @@ const layer = Layer.effect(
         if (options?.persist !== false) yield* upsertProject(db, project).pipe(Effect.orDie)
         return project
       }
-      const native = yield* fs.up({ targets: [".git", ".hg"], start: directory, mode: "first" }).pipe(
+      const stop = containerBoundary(directory, yield* loadContainers())
+      const native = yield* fs.up({ targets: [".git", ".hg"], start: directory, stop, mode: "first" }).pipe(
         Effect.map((matches) => matches[0]),
         Effect.orElseSucceed(() => undefined),
       )
@@ -495,10 +637,11 @@ const layer = Layer.effect(
         })
       }
 
+      const fallback = stop ?? directory
       return yield* save({
-        id: directoryID(directory),
-        directory,
-        canonical: directory,
+        id: directoryID(fallback),
+        directory: fallback,
+        canonical: fallback,
         vcs: undefined,
       })
     })
@@ -550,14 +693,19 @@ const layer = Layer.effect(
       )
     })
 
-    return Service.of({ list, update, activate, resolve, sweep })
+    return Service.of({ list, update, activate, resolve, boundary, sweep })
   }),
 )
 
 export function configured(options?: Options) {
+  const withNow = options?.now ? layer.pipe(Layer.provide(Layer.succeed(Now, options.now))) : layer
+  const provided =
+    options?.containers !== undefined
+      ? withNow.pipe(Layer.provide(Layer.succeed(Containers, options.containers)))
+      : withNow
   return makeGlobalNode({
     service: Service,
-    layer: options?.now ? layer.pipe(Layer.provide(Layer.succeed(Now, options.now))) : layer,
+    layer: provided,
     deps: [Bus.node, EnvironmentHost.node, Database.node, FSUtil.node, Global.node, Git.node, AppProcess.node],
   })
 }

@@ -399,6 +399,22 @@ describe("ConfigNormalize", () => {
     ])
   })
 
+  test("normalizes project_containers lists and recovers valid entries", () => {
+    expect(normalized({ project_containers: ["~/workspace", "/srv/repos"] }).encoded.project_containers).toEqual([
+      "~/workspace",
+      "/srv/repos",
+    ])
+    expect(normalized({ project_containers: [] }).encoded.project_containers).toEqual([])
+    const partial = normalized({ project_containers: ["~/workspace", 42, "/srv/repos"] })
+    expect(partial.encoded.project_containers).toEqual(["~/workspace", "/srv/repos"])
+    expect(partial.diagnostics.map((item) => [item.kind, item.path])).toEqual([
+      ["invalid", ["project_containers", "1"]],
+    ])
+    const malformed = normalized({ project_containers: "~/workspace" })
+    expect(malformed.encoded).not.toHaveProperty("project_containers")
+    expect(malformed.diagnostics.map((item) => [item.kind, item.path])).toEqual([["invalid", ["project_containers"]]])
+  })
+
   test("omits all-invalid formatter and LSP maps while preserving explicit empty maps", () => {
     const invalid = normalized({
       formatter: { prettier: { command: [1] } },
