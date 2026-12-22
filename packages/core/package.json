@@ -50,6 +50,10 @@
       "workerd": "./src/plugin/provider/claude-agent/claude/agent-sdk.workerd.ts",
       "default": "./src/plugin/provider/claude-agent/claude/agent-sdk.ts"
     },
+    "#cursor-sdk": {
+      "workerd": "./src/plugin/provider/cursor/cursor-sdk.workerd.ts",
+      "default": "./src/plugin/provider/cursor/cursor-sdk.ts"
+    },
     "#persistent-pty-binary": {
       "workerd": "./src/persistent-pty/binary.workerd.ts",
       "bun": "./src/persistent-pty/binary.bun.ts",
