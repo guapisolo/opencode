@@ -8,6 +8,7 @@ import { ConfigAgent } from "@opencode/schema/config/agent"
 import { ConfigCommand } from "@opencode/schema/config/command"
 import { ConfigCompaction } from "@opencode/schema/config/compaction"
 import { ConfigFormatter } from "@opencode/schema/config/formatter"
+import { ConfigHooks } from "@opencode/schema/config/hooks"
 import { ConfigLSP } from "@opencode/schema/config/lsp"
 import { ConfigMedia } from "@opencode/schema/config/media"
 import { ConfigModel } from "@opencode/schema/config/model"
@@ -217,6 +218,7 @@ export function normalize(input: unknown): Result {
   normalizePolicies(input, encoded, diagnostics)
   normalizeExperimental(input, encoded, diagnostics)
   normalizeWatcher(input, encoded, diagnostics)
+  normalizeHooks(input, encoded, diagnostics)
   normalizeSelection("formatter", input, encoded, diagnostics)
   normalizeSelection("lsp", input, encoded, diagnostics)
 
@@ -260,6 +262,15 @@ export function normalize(input: unknown): Result {
   )
   if (projectContainers.length || Array.isArray(input.project_containers))
     encoded.project_containers = projectContainers
+
+  const isolatedProjects = decodeList(
+    input.isolated_projects,
+    Schema.String,
+    ["isolated_projects"],
+    diagnostics,
+    decodeEncoded,
+  )
+  if (isolatedProjects.length || Array.isArray(input.isolated_projects)) encoded.isolated_projects = isolatedProjects
 
   return { type: "normalized", encoded, diagnostics }
 }
@@ -544,6 +555,25 @@ function normalizeWatcher(input: Record<string, unknown>, encoded: Record<string
   }
   const ignore = decodeList(input.watcher.ignore, Schema.String, ["watcher", "ignore"], diagnostics, decodeEncoded)
   encoded.watcher = ignore.length || Array.isArray(input.watcher.ignore) ? { ignore } : {}
+}
+
+function normalizeHooks(input: Record<string, unknown>, encoded: Record<string, unknown>, diagnostics: Diagnostic[]) {
+  if (!own(input, "hooks")) return
+  if (!isRecord(input.hooks)) {
+    invalid(["hooks"], diagnostics)
+    return
+  }
+  const userPromptSubmit = decodeList(
+    input.hooks.user_prompt_submit,
+    ConfigHooks.Command,
+    ["hooks", "user_prompt_submit"],
+    diagnostics,
+    decodeEncoded,
+  )
+  encoded.hooks =
+    userPromptSubmit.length || Array.isArray(input.hooks.user_prompt_submit)
+      ? { user_prompt_submit: userPromptSubmit }
+      : {}
 }
 
 const selectionKeys = {

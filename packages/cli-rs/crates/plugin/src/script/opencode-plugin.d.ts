@@ -1380,6 +1380,11 @@ declare module "opencode:plugin" {
     extensions?: string[]
   }
 
+  export type ConfigHookCommandEncoded = {
+    command: string
+    timeout?: number
+  }
+
   export type ConfigIdentityCommandEncoded = {
     type: "command"
     name: string
@@ -1464,6 +1469,10 @@ declare module "opencode:plugin" {
     skills?: string[]
     commands?: Record<string, ConfigCommandEncoded>
     instructions?: string[]
+    isolated_projects?: string[]
+    hooks?: {
+      user_prompt_submit?: ConfigHookCommandEncoded[]
+    }
     references?: Record<string, string | ConfigReferenceGitEncoded | ConfigReferenceLocalEncoded>
     websearch?: false | ConfigWebSearchInfoEncoded
     plugins?: Array<string | ConfigPluginEntryEncoded>

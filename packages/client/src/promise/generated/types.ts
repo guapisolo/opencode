@@ -3069,6 +3069,8 @@ export type ConfigEntry =
           }
         }
         instructions?: Array<string>
+        isolated_projects?: Array<string>
+        hooks?: { user_prompt_submit?: Array<{ command: string; timeout?: number }> }
         references?: {
           [x: string]:
             | string
@@ -3078,6 +3080,7 @@ export type ConfigEntry =
         websearch?: false | { provider: "random" | WebSearchID }
         plugins?: Array<string | { package: string; options?: { [x: string]: JsonValue } }>
         worktree?: ConfigWorktree
+        project_containers?: Array<string>
         warming?: boolean | { prompt?: string; interval?: "auto" | (string & {}); duration?: string }
         providers?: {
           [x: string]: {
