@@ -11,6 +11,7 @@ import { Git } from "@opencode/core/git"
 import { Bus } from "@opencode/core/bus"
 import { Environment, makeFiles, makeMemoryDriver } from "@opencode/core/environment/index"
 import { Location } from "@opencode/core/location"
+import { Project } from "@opencode/core/project"
 import { Workspace } from "@opencode/schema/workspace"
 import { AbsolutePath } from "@opencode/core/schema"
 import { State } from "@opencode/core/state"
@@ -1496,5 +1497,46 @@ describe.concurrent("Vcs", () => {
         expect(yield* vcs.initialize("remote-custom").pipe(Effect.flip)).toMatchObject({ kind: "conflict" })
       }).pipe(Effect.provide(layer))
     }),
+  )
+
+  it.live("allows VCS initialization inside an isolated project_containers child even when the container has .git", () =>
+    withTmp((tmp) =>
+      Effect.gen(function* () {
+        const container = path.join(tmp, "ws")
+        const child = path.join(container, "pd")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(container, ".git"), { recursive: true })
+          await fs.mkdir(child, { recursive: true })
+        })
+        const layer = LayerNode.compile(
+          LayerNode.group([Vcs.node, Bus.node, Environment.node, Location.node, AppProcess.node, FSUtil.node, Git.node]),
+          {
+            replacements: [
+              Location.node.replace(
+                Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(child) }))),
+              ),
+              Project.node.replace(Project.configured({ containers: [container] })),
+            ],
+          },
+        )
+        yield* Effect.gen(function* () {
+          const vcs = yield* Vcs.Service
+          const calls: string[] = []
+          yield* vcs.transform((editor) => {
+            editor.add(
+              provider({
+                id: "custom",
+                init: (input) => Effect.sync(() => void calls.push(input.worktree)),
+              }),
+            )
+          })
+          yield* vcs.initialize("custom")
+          expect(calls).toEqual([child])
+
+          yield* Effect.promise(() => fs.mkdir(path.join(child, ".git")))
+          expect(yield* vcs.initialize("custom").pipe(Effect.flip)).toMatchObject({ kind: "conflict" })
+        }).pipe(Effect.provide(layer))
+      }),
+    ),
   )
 })

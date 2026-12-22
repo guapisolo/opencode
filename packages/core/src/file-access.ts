@@ -145,6 +145,7 @@ const layer = Layer.effect(
     const location = yield* Location.Service
     const currentWorkingDirectory = yield* Environment.workingDirectoryResolver
     const permission = yield* Permission.Service
+    const project = yield* Project.Service
     const flags = yield* Flag.Service
     const environments = yield* Environments.Service
     // Checks `id === Environment.localID` rather than `environment.local` so bare server Locations on runtimes without
@@ -323,9 +324,13 @@ const layer = Layer.effect(
         type === "directory" || narrowCold ? input.absolute : rules.dirname(input.absolute),
       )
       const contents = format(narrowCold ? input.absolute : rules.join(directory, "*"))
+      const stop =
+        !machine && input.ready && input.targetEnvironment.id === environment.id && environment.local
+          ? yield* project.boundary(directory)
+          : undefined
       const root =
         !machine && input.ready && input.targetEnvironment.id === environment.id
-          ? yield* Project.root({ exists }, directory, undefined, rules)
+          ? yield* Project.root({ exists }, directory, undefined, rules, stop)
           : undefined
       return {
         action: "external_directory",
@@ -454,5 +459,5 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Environment.node, Environments.node, Flag.node, Location.node, Permission.node],
+  deps: [Environment.node, Environments.node, Flag.node, Location.node, Permission.node, Project.node],
 })

@@ -1,16 +1,18 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { $ } from "bun"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer, Stream } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Global } from "@opencode/util/global"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { Project } from "@opencode/core/project"
 import { ProjectSchema } from "@opencode/core/project/schema"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
+import { Worktree } from "@opencode/schema/worktree"
 import { Hash } from "@opencode/util/hash"
 import { initGit } from "./fixture/git"
 import { countingSpawner } from "./fixture/spawn"
@@ -769,5 +771,198 @@ describe("Project.resolve", () => {
         )
       }).pipe(Effect.provide(counted().layer))
     }),
+  )
+})
+
+describe("Project.containers", () => {
+  test("containerBoundary resolves direct child under the deepest matching container", () => {
+    const outer = abs("/work")
+    const inner = abs("/work/ws")
+
+    expect(Project.containerBoundary(abs("/work/ws/pd"), [inner], path.posix)).toBe(abs("/work/ws/pd"))
+    expect(Project.containerBoundary(abs("/work/ws/pd/harness/deep"), [inner], path.posix)).toBe(abs("/work/ws/pd"))
+    expect(Project.containerBoundary(inner, [inner], path.posix)).toBeUndefined()
+    expect(Project.containerBoundary(abs("/work/ws-other/pd"), [inner], path.posix)).toBeUndefined()
+
+    expect(Project.containerBoundary(abs("/work/ws/pd/sub"), [outer, inner], path.posix)).toBe(abs("/work/ws/pd"))
+    expect(Project.containerBoundary(abs("/work/ws/pd/sub"), [inner, outer], path.posix)).toBe(abs("/work/ws/pd"))
+    expect(Project.containerBoundary(inner, [outer, inner], path.posix)).toBe(inner)
+    expect(Project.containerBoundary(abs("/work/other/sub"), [outer, inner], path.posix)).toBe(abs("/work/other"))
+
+    const winContainer = abs("C:\\work\\ws")
+    expect(Project.containerBoundary(abs("C:\\work\\ws\\pd\\sub"), [winContainer], path.win32)).toBe(
+      abs("C:\\work\\ws\\pd"),
+    )
+    expect(Project.containerBoundary(abs("c:\\work\\ws"), [winContainer], path.win32)).toBeUndefined()
+    expect(Project.containerBoundary(abs("D:\\work\\ws\\pd"), [winContainer], path.win32)).toBeUndefined()
+  })
+
+  it.effect("Project.root stops at an explicit container boundary", () =>
+    Effect.gen(function* () {
+      const existing = new Set(["/ws/.git", "/ws/opencode/.git"])
+      const exists = (target: string) => Effect.succeed(existing.has(target))
+
+      expect(yield* Project.root({ exists }, abs("/ws/pd/harness"), undefined, path.posix, abs("/ws/pd"))).toBeUndefined()
+      expect(yield* Project.root({ exists }, abs("/ws/pd/harness"), undefined, path.posix)).toBe(abs("/ws"))
+      expect(
+        yield* Project.root({ exists }, abs("/ws/opencode/src"), undefined, path.posix, abs("/ws/opencode")),
+      ).toBe(abs("/ws/opencode"))
+    }),
+  )
+
+  testEffect(Layer.empty).live("isolates direct children under configured project_containers across all resolution cases", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const container = path.join(tmp.path, "ws")
+      const pd = path.join(container, "pd")
+      const harness = path.join(pd, "harness")
+      const miles = path.join(pd, "miles")
+      const opencode = path.join(container, "opencode")
+      yield* Effect.promise(async () => {
+        await Promise.all([
+          fs.mkdir(harness, { recursive: true }),
+          fs.mkdir(miles, { recursive: true }),
+          fs.mkdir(opencode, { recursive: true }),
+        ])
+        await Promise.all([
+          initRepo(container, { commit: true, remote: "git@github.com:owner/meta.git" }),
+          initRepo(miles, { commit: true, remote: "git@github.com:owner/miles.git" }),
+          initRepo(opencode, { commit: true, remote: "git@github.com:owner/opencode.git" }),
+        ])
+      })
+      const layer = AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, Bus.node]), [
+        Project.node.replace(Project.configured({ containers: [container] })),
+      ])
+
+      yield* Effect.gen(function* () {
+        const project = yield* Project.Service
+        const realPd = yield* real(pd)
+        const realMiles = yield* real(miles)
+        const realOpencode = yield* real(opencode)
+        const realContainer = yield* real(container)
+
+        // Case 1: markerless direct child stays isolated from container/.git.
+        const pdProject = yield* project.resolve(abs(pd))
+        expect(pdProject.id).toBe(Project.ID.make(Hash.fast(`directory:${realPd}`)))
+        expect(pdProject.directory).toBe(realPd)
+        expect(pdProject.canonical).toBe(realPd)
+        expect(pdProject.vcs).toBeUndefined()
+
+        // Case 2: nested markerless subdirectory stays in the same direct-child project.
+        const harnessProject = yield* project.resolve(abs(harness))
+        expect(harnessProject.id).toBe(pdProject.id)
+        expect(harnessProject.directory).toBe(realPd)
+        expect(harnessProject.canonical).toBe(realPd)
+        expect(harnessProject.vcs).toBeUndefined()
+
+        // Case 3: nested git repo inside a markerless child resolves to its own git project.
+        const milesProject = yield* project.resolve(abs(miles))
+        expect(milesProject.id).toBe(remoteID("github.com/owner/miles"))
+        expect(milesProject.directory).toBe(realMiles)
+        expect(milesProject.vcs?.type).toBe("git")
+
+        // Case 4: direct child with its own .git resolves to its git project.
+        const opencodeProject = yield* project.resolve(abs(opencode))
+        expect(opencodeProject.id).toBe(remoteID("github.com/owner/opencode"))
+        expect(opencodeProject.directory).toBe(realOpencode)
+        expect(opencodeProject.vcs?.type).toBe("git")
+
+        // Case 5: container root itself resolves normally to its own git project.
+        const rootProject = yield* project.resolve(abs(container))
+        expect(rootProject.id).toBe(remoteID("github.com/owner/meta"))
+        expect(rootProject.directory).toBe(realContainer)
+        expect(rootProject.vcs?.type).toBe("git")
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  testEffect(Layer.empty).live(
+    "does not adopt isolated container child projects when resolving the container root repository",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const container = path.join(tmp.path, "ws")
+        const pd = path.join(container, "pd")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(pd, { recursive: true })
+          await initRepo(container, { commit: true, remote: "git@github.com:owner/meta.git" })
+        })
+        const layer = AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, Bus.node]), [
+          Project.node.replace(Project.configured({ containers: [container] })),
+        ])
+
+        yield* Effect.gen(function* () {
+          const project = yield* Project.Service
+          const bus = yield* Bus.Service
+          const events: Array<{ readonly directory: AbsolutePath; readonly adopted?: readonly Project.ID[] }> = []
+          yield* bus.subscribe(Worktree.Event.Resolved).pipe(
+            Stream.runForEach((event) => Effect.sync(() => void events.push(event.data))),
+            Effect.forkScoped({ startImmediately: true }),
+          )
+
+          const pdProject = yield* project.resolve(abs(pd))
+          expect(pdProject.vcs).toBeUndefined()
+
+          const rootProject = yield* project.resolve(abs(container))
+          yield* Effect.yieldNow
+
+          expect(rootProject.id).toBe(remoteID("github.com/owner/meta"))
+          expect(events).toHaveLength(1)
+          expect(events[0]?.directory).toBe(yield* real(container))
+          expect(events[0]?.adopted).toBeUndefined()
+        }).pipe(Effect.provide(layer))
+      }),
+  )
+
+  testEffect(Layer.empty).live(
+    "reads project_containers from global opencode.jsonc with tilde expansion, missing paths, and live edits",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const home = path.join(tmp.path, "home")
+        const configDir = path.join(tmp.path, "config")
+        const dataDir = path.join(tmp.path, "data")
+        const container = path.join(home, "workspaces")
+        const pd = path.join(container, "pd")
+        const configFile = path.join(configDir, "opencode.jsonc")
+        yield* Effect.promise(async () => {
+          await Promise.all([
+            fs.mkdir(pd, { recursive: true }),
+            fs.mkdir(configDir, { recursive: true }),
+            fs.mkdir(dataDir, { recursive: true }),
+          ])
+          await initRepo(container, { commit: true, remote: "git@github.com:owner/meta.git" })
+          await fs.writeFile(
+            configFile,
+            `{
+  // Ignore non-existent paths and expand leading tilde
+  "project_containers": [
+    "~/does-not-exist",
+    "~/workspaces",
+  ],
+}\n`,
+          )
+        })
+        const layer = AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, Bus.node]), [
+          Global.node.replace(Global.layerWith({ home, config: configDir, data: dataDir })),
+        ])
+
+        yield* Effect.gen(function* () {
+          const project = yield* Project.Service
+          const realPd = yield* real(pd)
+
+          const isolated = yield* project.resolve(abs(pd), { persist: false })
+          expect(isolated.id).toBe(Project.ID.make(Hash.fast(`directory:${realPd}`)))
+          expect(isolated.directory).toBe(realPd)
+          expect(isolated.vcs).toBeUndefined()
+
+          yield* Effect.promise(() => fs.writeFile(configFile, `{ "project_containers": [] }\n`))
+
+          const inherited = yield* project.resolve(abs(pd), { persist: false })
+          expect(inherited.id).toBe(remoteID("github.com/owner/meta"))
+          expect(inherited.directory).toBe(yield* real(container))
+          expect(inherited.vcs?.type).toBe("git")
+        }).pipe(Effect.provide(layer))
+      }),
   )
 })
