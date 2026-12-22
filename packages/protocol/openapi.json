@@ -21226,6 +21226,21 @@
         },
         "additionalProperties": false
       },
+      "Config.HookCommandEncoded": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "timeout": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": ["command"],
+        "additionalProperties": false
+      },
       "Config.Identity.CommandEncoded": {
         "type": "object",
         "properties": {
@@ -21594,6 +21609,24 @@
               "type": "string"
             }
           },
+          "isolated_projects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "hooks": {
+            "type": "object",
+            "properties": {
+              "user_prompt_submit": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Config.HookCommandEncoded"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
           "references": {
             "type": "object",
             "additionalProperties": {
@@ -21636,6 +21669,12 @@
           },
           "worktree": {
             "$ref": "#/components/schemas/Config.Worktree"
+          },
+          "project_containers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "warming": {
             "anyOf": [

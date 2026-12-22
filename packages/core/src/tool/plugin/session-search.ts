@@ -4,7 +4,9 @@ import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Session } from "@opencode/schema/session"
 import { Effect, Schema } from "effect"
+import { Config } from "../../config.js"
 import { Flag } from "../../flag.js"
+import { ProjectIsolation } from "../../project/isolation.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSearch } from "../../session/search.js"
 
@@ -52,10 +54,23 @@ export const ReadInput = Schema.Struct({
 export const Plugin = {
   id: "opencode.tool.session-search",
   effect: Effect.fn("SessionSearchTools.Plugin")(function* (ctx: Context) {
+    const config = yield* Config.Service
     const search = yield* SessionSearch.Service
     const flags = yield* Flag.Service
     const enabled = () => flags.current().sqlite_fts.enabled
     const failure = (error: { readonly message: string }) => new ToolFailure({ message: error.message, error })
+    const caller = () =>
+      config.entries().pipe(
+        Effect.map(
+          (entries): SessionSearch.Caller => ({
+            projectID: ctx.location.project.id,
+            directory: ctx.location.directory,
+            projectDirectory: ctx.location.project.directory,
+            canonicalDirectory: ctx.location.project.canonical,
+            isolatedProjects: ProjectIsolation.configuredPaths(entries),
+          }),
+        ),
+      )
 
     yield* ctx.tool
       .transform((editor) => {
@@ -68,7 +83,14 @@ export const Plugin = {
           output: SessionSearch.SearchOutput,
           options: { namespace: "opencode.session", codemode: { idempotent: true } },
           execute: (input) =>
-            search.search({ ...input, projectID: input.scope === "all" ? undefined : ctx.location.project.id }).pipe(
+            caller().pipe(
+              Effect.flatMap((caller) =>
+                search.search({
+                  ...input,
+                  projectID: input.scope === "all" ? undefined : ctx.location.project.id,
+                  caller,
+                }),
+              ),
               Effect.map((output) => ({ output })),
               Effect.mapError(failure),
             ),
@@ -81,7 +103,8 @@ export const Plugin = {
           output: SessionSearch.ReadOutput,
           options: { namespace: "opencode.session", codemode: { idempotent: true } },
           execute: (input) =>
-            search.read(input).pipe(
+            caller().pipe(
+              Effect.flatMap((caller) => search.read({ ...input, caller })),
               Effect.map((output) => ({ output })),
               Effect.mapError(failure),
             ),

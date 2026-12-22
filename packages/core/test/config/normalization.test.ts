@@ -905,6 +905,8 @@ describe("ConfigNormalize", () => {
       agents: {},
       providers: {},
       instructions: [],
+      isolated_projects: [],
+      hooks: {},
       experimental: { subagent_depth: 0, location_idle_timeout: false },
     })
     expect(result.encoded).toMatchObject({
@@ -914,8 +916,36 @@ describe("ConfigNormalize", () => {
       agents: {},
       providers: {},
       instructions: [],
+      isolated_projects: [],
+      hooks: {},
       experimental: { subagent_depth: 0, location_idle_timeout: false },
     })
     expect(result.encoded.share).toBeUndefined()
+  })
+
+  test("normalizes isolated_projects and hooks.user_prompt_submit with per-entry recovery", () => {
+    const result = normalized({
+      isolated_projects: ["~/secret", 42, "/work/nda"],
+      hooks: {
+        user_prompt_submit: [
+          { command: "python3 /path/to/nda.py prompt-hook", timeout: 5000 },
+          { command: "   " },
+          { command: "echo ok", timeout: 0 },
+          { command: "echo default-timeout" },
+        ],
+      },
+    })
+    expect(result.encoded.isolated_projects).toEqual(["~/secret", "/work/nda"])
+    expect(result.encoded.hooks).toEqual({
+      user_prompt_submit: [
+        { command: "python3 /path/to/nda.py prompt-hook", timeout: 5000 },
+        { command: "echo default-timeout" },
+      ],
+    })
+    expect(result.diagnostics.filter((item) => item.kind === "invalid").map((item) => item.path)).toEqual([
+      ["hooks", "user_prompt_submit", "1"],
+      ["hooks", "user_prompt_submit", "2"],
+      ["isolated_projects", "1"],
+    ])
   })
 })
