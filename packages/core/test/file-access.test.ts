@@ -8,6 +8,7 @@ import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { Machines } from "@opencode/core/machine/machines"
 import { Permission } from "@opencode/core/permission"
+import { Project } from "@opencode/core/project"
 import { Session } from "@opencode/core/session"
 import { Tool } from "@opencode/core/tool"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -237,5 +238,58 @@ describe("FileAccess.resolve", () => {
         ]),
       ),
     ),
+  )
+
+  it.live("caps externalDirectory save globs at the enclosing project_containers child boundary", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const container = path.join(tmp.path, "ws")
+      const nda = path.join(container, "nda-foo")
+      const ndaNested = path.join(nda, "nested")
+      const childRepo = path.join(container, "opencode")
+      const childSrc = path.join(childRepo, "src")
+      yield* Effect.promise(async () => {
+        await Promise.all([
+          fs.mkdir(path.join(container, ".git"), { recursive: true }),
+          fs.mkdir(ndaNested, { recursive: true }),
+          fs.mkdir(path.join(childRepo, ".git"), { recursive: true }),
+          fs.mkdir(childSrc, { recursive: true }),
+        ])
+        await Promise.all([
+          fs.writeFile(path.join(nda, "secret.txt"), "top"),
+          fs.writeFile(path.join(ndaNested, "deep.txt"), "deep"),
+          fs.writeFile(path.join(childSrc, "app.ts"), "code"),
+        ])
+      })
+
+      const layer = AppNodeBuilder.build(LayerNode.group([FileAccess.node, Location.node]), [
+        Location.node.replace(tempLocationLayer),
+        Permission.node.replace(permissionLayer()),
+        Project.node.replace(Project.configured({ containers: [container] })),
+      ])
+
+      yield* Effect.gen(function* () {
+        const access = yield* FileAccess.Service
+        const top = yield* access.resolve({ path: path.join(nda, "secret.txt"), kind: "file" })
+        const deep = yield* access.resolve({ path: path.join(ndaNested, "deep.txt"), kind: "file" })
+        const repoFile = yield* access.resolve({ path: path.join(childSrc, "app.ts"), kind: "file" })
+
+        expect(top.externalDirectory).toMatchObject({
+          directory: nda,
+          resource: slash(path.join(nda, "*")),
+          save: slash(path.join(nda, "*")),
+        })
+        expect(deep.externalDirectory).toMatchObject({
+          directory: ndaNested,
+          resource: slash(path.join(ndaNested, "*")),
+          save: slash(path.join(ndaNested, "*")),
+        })
+        expect(repoFile.externalDirectory).toMatchObject({
+          directory: childSrc,
+          resource: slash(path.join(childSrc, "*")),
+          save: slash(path.join(childRepo, "*")),
+        })
+      }).pipe(Effect.provide(layer))
+    }),
   )
 })

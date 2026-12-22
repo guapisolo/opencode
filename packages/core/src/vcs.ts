@@ -63,6 +63,7 @@ const layer = Layer.effect(
     const environment = yield* Environment.Service
     const fs = yield* FSUtil.Service
     const location = yield* Location.Service
+    const project = yield* Project.Service
     const bus = yield* Bus.Service
     const root = yield* Effect.scope
     const fork = yield* FiberSet.makeRuntime<never, void, never>()
@@ -186,12 +187,14 @@ const layer = Layer.effect(
           }),
         )
         if (type !== "directory") return yield* new InitializeError({ kind: "missing" })
+        const stop = environment.local ? yield* project.boundary(location.project.directory) : undefined
         if (
           yield* Project.root(
             { exists: (target) => Environment.exists(environment.files, target) },
             location.project.directory,
             undefined,
             environment.path,
+            stop,
           )
         )
           return yield* new InitializeError({ kind: "conflict" })
@@ -275,5 +278,5 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer: layer,
-  deps: [Environment.node, FSUtil.node, Location.node, Bus.node],
+  deps: [Environment.node, FSUtil.node, Location.node, Bus.node, Project.node],
 })
