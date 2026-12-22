@@ -13,6 +13,7 @@ import { ClaudeAgentPlugin } from "./provider/claude-agent/index.js"
 import { ClaudeContextCapsPlugin } from "./provider/claude-context-caps.js"
 import { CloudflareAIGatewayPlugin } from "./provider/cloudflare-ai-gateway.js"
 import { CloudflareWorkersAIPlugin } from "./provider/cloudflare-workers-ai.js"
+import { CursorPlugin } from "./provider/cursor/index.js"
 import { DatabricksPlugin } from "./provider/databricks.js"
 import { DigitalOceanPlugin } from "./provider/digitalocean.js"
 import { GithubCopilotPlugin } from "./provider/github-copilot.js"
@@ -47,6 +48,7 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   ChatGPTPlugin,
   CloudflareAIGatewayPlugin,
   CloudflareWorkersAIPlugin,
+  CursorPlugin,
   DatabricksPlugin,
   DigitalOceanPlugin,
   GithubCopilotPlugin,
