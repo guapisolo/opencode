@@ -755,11 +755,10 @@ impl App {
         }
     }
 
-    /// `+`, ⌘T and New session: a new "New session" draft tab, as Desktop's `openDraft`, where
-    /// Settings › New sessions start in says (`start_location`): the server's default directory,
-    /// or the open session's or draft's project. On Home and in Settings that's Home's project,
-    /// else a fresh scratch folder when enabled, or the last used or first listed project.
-    pub fn new_session(&mut self, tx: &mut Tx) {
+    /// `+`, ⌘T and section actions all honor Settings › New sessions start in (`start_location`).
+    pub fn new_session(&mut self, tx: &mut Tx) { self.new_session_for(None, tx); }
+
+    pub(crate) fn new_session_for(&mut self, section: Option<&str>, tx: &mut Tx) {
         let home = self.settings_open() || self.route == Route::Home;
         if home && crate::projects::home::is_verifying(self) {
             return;
@@ -780,7 +779,7 @@ impl App {
         };
         let here = here.filter(|h| !opencode_kit::path::is_scratch(h.as_str()));
         if here.is_none() && scratch {
-            return self.start_scratch(start_location::Scratch::New, tx);
+            return self.start_scratch(start_location::Scratch::New(section.map(str::to_owned)), tx);
         }
         let dir = start_location::resolve_for_new_session(self, here, home);
         if home && dir.is_none() { return; }
@@ -794,6 +793,7 @@ impl App {
             *self.default_dir = dir;
         }
         self.new_draft_tab(tx);
+        if let Some(id) = section { crate::tabs::sections::sessions::assign_draft(self, id); }
         if self.fixture_run.stage.is_none() && auto_focus_composer(tx) { self.composer.focused = true; }
         tx.settle();
     }

@@ -47,6 +47,10 @@ pub fn naming_step(s: &mut App, event: naming::Event<'_>, tx: &mut Tx) {
         naming::Effect::Focus => tx.focus(FIELD, false),
         naming::Effect::Save { section, name, created } => {
             tx.animated();
+            if created && name.is_empty() {
+                update(s, |d| d.sections.retain(|sec| sec.id != section || !sec.members.is_empty()));
+                return;
+            }
             let next = state(s).doc.unique_name(name.trim(), &section);
             let changed = state(s).doc.get(&section).is_some_and(|sec| sec.name != next);
             if changed && !created {
@@ -108,7 +112,12 @@ pub fn start_rename(s: &mut App, id: &str, tx: &mut Tx) {
 /// `uids` to the end of section `id`.
 pub fn move_to(s: &mut App, uids: &[String], id: &str) {
     let uids = in_list_order(s, uids);
-    rearrange_undoable(s, false, |items| model::land(items, &uids, &Drop::Into { id: id.to_owned(), prepend: false }));
+    let Some(target) = state(s).doc.get(id) else { return };
+    let empty = Section { id: id.to_owned(), name: target.name.clone(), collapsed: target.collapsed, members: Vec::new() };
+    rearrange_undoable(s, false, |items| {
+        if !items.iter().any(|it| it.is_section(id)) { items.push(Item::Section(empty)); }
+        model::land(items, &uids, &Drop::Into { id: id.to_owned(), prepend: false });
+    });
     clear_selection(s);
 }
 
@@ -183,15 +192,17 @@ pub fn toggle(s: &mut App, id: &str, tx: &mut Tx) {
 /// Section `id` goes, its tabs left where they are, none closed: only its header fades. The
 /// toast's Undo (or ⌘Z) puts it back.
 pub fn remove_section(s: &mut App, id: &str, tx: &mut Tx) {
-    let before = state(s).doc.clone();
-    if before.get(id).is_none() {
-        return;
-    }
-    let mut snap = capture_snapshot(s, false, None);
+    let Some((index, section)) = state(s).doc.sections.iter().enumerate().find(|(_, sec)| sec.id == id) else { return };
+    let removed = crate::undo::Undoable::Section { index, section: Box::new(section.clone()) };
     tx.animated();
     naming_step(s, naming::Event::Gone(id), tx);
+    if super::in_recent(s) {
+        update(s, |d| d.sections.retain(|sec| sec.id != id));
+        return crate::undo::offer_now(s, t!("rune.sections.removed"), removed);
+    }
+    let mut snap = capture_snapshot(s, false, None);
     rearrange_dropping(s, Some(id), |items| model::dissolve(items, id));
-    snap.toast = crate::undo::offer_tracked(s, t!("rune.sections.removed"), crate::undo::Undoable::Sections(Box::new(before)));
+    snap.toast = crate::undo::offer_tracked(s, t!("rune.sections.removed"), removed);
     state_mut(s).history.push(snap);
 }
 
@@ -417,14 +428,16 @@ fn reorder_group(s: &mut App, id: &str, to: usize) {
     rearrange(s, |_| {});
 }
 
-/// Undo on a removed section's toast: the sections as they were, less tabs closed or pinned since.
-pub fn put_back(s: &mut App, mut doc: Doc, toast: u64) {
+/// Leave sessions moved since removal in their new section.
+pub fn put_back(s: &mut App, index: usize, mut section: Section, toast: u64) {
     state_mut(s).history.forget_toast(toast);
     state_mut(s).history.clear_redo();
-    let open = super::unpinned_uids(s);
-    doc.retain_open(&open);
-    update(s, |d| *d = doc);
-    rearrange(s, |_| {});
+    let doc = &state(s).doc;
+    if doc.get(&section.id).is_some() { return; }
+    section.members.retain(|m| doc.section_of(m).is_none() && (model::lasting(m) || s.tab(m).is_some()));
+    section.name = doc.unique_name(&section.name, &section.id);
+    update(s, |d| d.sections.insert(index.min(d.sections.len()), section));
+    if super::on(s) { rearrange(s, |_| {}); }
     sync_seen(s);
 }
 
@@ -505,12 +518,13 @@ pub fn run_undo(s: &mut App, redo: bool, tx: &mut Tx) -> bool {
 
 /// Captures tab `uid`'s section membership immediately before closing it while sections are active.
 pub fn closed_membership(s: &App, uid: &str) -> Option<ClosedGroup> {
-    if !super::on(s) || s.tab(uid).is_some_and(|t| crate::tabs::pins::holds(s, t)) {
+    let recent_draft = super::in_recent(s) && !model::lasting(uid);
+    if !(super::on(s) || recent_draft) || s.tab(uid).is_some_and(|t| crate::tabs::pins::holds(s, t)) {
         return None;
     }
     let sec = state(s).doc.section_of(uid)?;
     let member_index = sec.members.iter().position(|m| m == uid)?;
-    Some(ClosedGroup { id: sec.id.clone(), name: sec.name.clone(), member_index, collapsed: sec.collapsed })
+    Some(ClosedGroup { id: sec.id.clone(), member_index })
 }
 
 /// Pulls closed draft `tab` out of its section immediately; a session stays in its.
@@ -545,33 +559,24 @@ pub fn reopen_tab_index(s: &App, section_id: &str, member_index: usize, fallback
     }
 }
 
-/// Restores reopened tab `uid` back into its original sidebar section (or recreates a 1-tab
-/// section that dissolved when its last tab closed), persisting both `sidebar.sections` and tabs.
+/// A session can change sections in Recent while closed. Only a draft loses its membership
+/// on close; restore it at its old position if the section still exists.
 pub fn restore_closed(s: &mut App, uid: &str, group: &ClosedGroup, activate: bool) {
-    if !super::on(s) {
-        return;
-    }
+    let draft = !model::lasting(uid);
+    let doc = &state(s).doc;
+    let Some(sec) = (if draft { doc.get(&group.id) } else { doc.section_of(uid) }) else { return };
+    let id = sec.id.clone();
+    let manual = super::on(s);
     state_mut(s).history.clear_redo();
-    let uid_owned = uid.to_owned();
     update(s, |d| {
-        d.pull(std::slice::from_ref(&uid_owned));
-        if let Some(sec) = d.get_mut(&group.id) {
+        let Some(sec) = d.get_mut(&id) else { return };
+        if draft && !sec.members.iter().any(|m| m == uid) {
             let at = group.member_index.min(sec.members.len());
-            sec.members.insert(at, uid_owned.clone());
-            if activate {
-                sec.collapsed = false;
-            }
-        } else {
-            let unique = d.unique_name(&group.name, &group.id);
-            d.sections.push(Section {
-                id: group.id.clone(),
-                name: unique,
-                collapsed: group.collapsed && !activate,
-                members: vec![uid_owned.clone()],
-            });
+            sec.members.insert(at, uid.to_owned());
         }
+        if manual && activate { sec.collapsed = false; }
     });
-    rearrange(s, |_| {});
+    if manual { rearrange(s, |_| {}); }
     sync_seen(s);
 }
 

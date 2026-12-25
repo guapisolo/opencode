@@ -107,6 +107,8 @@ impl App {
                 .shown_server()
                 .is_none_or(|sv| crate::servers::runtime::same_peer_key(sv, &active));
         self.tabs[idx] = crate::tabs::Tab::session_on(session, active, "", directory);
+        let uid = self.tabs[idx].uid();
+        crate::tabs::sections::sessions::replace(self, &draft, uid);
         if was_shown {
             crate::view::sidebar::rows::start_at_top(self, tx);
         }

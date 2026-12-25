@@ -1,12 +1,16 @@
 //! Sections from the Recent sidebar, which lists every session, open as a tab or not: a session
 //! goes into a section, a new one or out of its own by its uid (`tabs::session_uid`, its tab's).
-//! A section folds there under the list's own collapse state (`section:<id>`).
 
 use opencode_i18n::t;
 use rune::Tx;
 
 use super::{Section, naming, naming_step, state, update};
 use crate::App;
+
+pub(crate) enum Dragged {
+    Session(String),
+    Section(String),
+}
 
 /// Session `uid` to the end of section `id`.
 pub fn add(s: &mut App, uid: &str, id: &str) {
@@ -23,17 +27,19 @@ pub fn add(s: &mut App, uid: &str, id: &str) {
     });
 }
 
-/// A new section of session `uid`, after the others, its name field open in its header.
-pub fn create(s: &mut App, uid: &str, tx: &mut Tx) {
+/// Start with an optional session. Cancelling an empty creation discards the placeholder.
+pub fn create(s: &mut App, uid: Option<&str>, tx: &mut Tx) {
+    naming_step(s, naming::Event::Commit, tx);
     let id = crate::windows::store::new_id();
     let name = state(s).doc.unique_name(t!("rune.sections.new"), &id);
-    let section = Section { id: id.clone(), name: name.clone(), collapsed: false, members: vec![uid.to_owned()] };
+    let section = Section { id: id.clone(), name: name.clone(), collapsed: false, members: uid.into_iter().map(str::to_owned).collect() };
     update(s, |d| {
         d.pull(&section.members);
         d.sections.push(section);
     });
-    naming_step(s, naming::Event::Start { section: &id, text: "", before: &name, created: true }, tx);
-    tx.scroll_into_view_in(crate::shell::navigation::list::SCROLL_KEY, format!("nav-vhdr-{}", list_id(&id)));
+    let before = if uid.is_some() { name.as_str() } else { "" };
+    naming_step(s, naming::Event::Start { section: &id, text: "", before, created: true }, tx);
+    tx.scroll_into_view_in(crate::shell::navigation::list::SCROLL_KEY, format!("nav-sec-hdr-{}", list_id(&id)));
 }
 
 /// Session `uid` out of its section.
@@ -44,13 +50,30 @@ pub fn remove(s: &mut App, uid: &str) {
     }
 }
 
-/// Folds or unfolds section `id` in the Recent sidebar.
-pub fn fold(s: &mut App, id: &str) {
-    let key = list_id(id);
-    let c = &mut crate::shell::navigation::state_mut(s).collapsed;
-    if !c.remove(&key) {
-        c.insert(key);
+pub(crate) fn assign_draft(s: &mut App, section: &str) {
+    if let crate::Route::Draft(uid) = (*s.route).clone() {
+        add(s, &uid, section);
     }
+}
+
+pub(crate) fn replace(s: &mut App, from: &str, to: String) {
+    if state(s).doc.section_of(from).is_none() { return; }
+    update(s, |doc| {
+        doc.pull(std::slice::from_ref(&to));
+        if let Some(member) = doc.sections.iter_mut().flat_map(|sec| &mut sec.members).find(|m| *m == from) {
+            *member = to;
+        }
+    });
+}
+
+pub(crate) fn reorder(s: &mut App, id: &str, to: usize) {
+    let sections = &state(s).doc.sections;
+    let Some(from) = sections.iter().position(|sec| sec.id == id) else { return };
+    if from == to || to >= sections.len() { return; }
+    update(s, |doc| {
+        let section = doc.sections.remove(from);
+        doc.sections.insert(to, section);
+    });
 }
 
 /// Section `id`'s own id among the Recent sidebar's sections.

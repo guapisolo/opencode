@@ -53,7 +53,7 @@ pub(crate) fn new_session(s: &mut App, server: &ServerKey, place: &Place, tx: &m
             if crate::servers::runtime::active(s) != server {
                 crate::servers::runtime::switch(s, server);
             }
-            s.start_scratch(crate::start_location::Scratch::New, tx);
+            s.start_scratch(crate::start_location::Scratch::New(None), tx);
         }
     }
 }

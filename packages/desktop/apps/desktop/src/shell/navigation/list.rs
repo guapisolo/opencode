@@ -24,6 +24,7 @@ use crate::{App, Route};
 use section::render_section_header;
 
 pub const SCROLL_KEY: &str = "nav-sessions-scroll";
+pub(super) static DROP_TARGET: opencode_kernel::Slot<Option<Rc<str>>> = opencode_kernel::Slot::new();
 const SHELF_SCROLL_KEY: &str = "nav-running-shelf-scroll";
 const GUTTER_KEY: &str = "nav-sessions-gutter";
 
@@ -200,6 +201,10 @@ fn push_section_stops(out: &mut Vec<FocusStop>, sec: &Section, shelf: bool) {
             }
         }
     }
+    if !sec.rows.is_empty() && section::has_footer(sec) {
+        let key = format!("nav-footer-{}", sec.id);
+        push(&|| key.clone(), key.clone(), false);
+    }
 }
 
 fn handle_panes_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -272,11 +277,13 @@ pub fn view(s: &App, p: &Pal) -> El {
     let auto_active = *rune::Tracked::untracked(&s.route) == Route::Automations && !s.settings_open();
     let home_active = s.home_shown();
     let search_label = s.search_label();
+    let sections = s.settings.sidebar_sections();
     let actions_ver = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
         opencode_i18n::locale().id(),
         home_active,
         auto_active,
+        sections,
         search_label,
     );
     let actions = rune::memo("nav-sessions-actions", actions_ver, || {
@@ -288,6 +295,8 @@ pub fn view(s: &App, p: &Pal) -> El {
             .w_full()
             .gap(3.0)
             .child(new_btn.on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx)))
+            .children(sections.then(|| action_btn(p, "nav-new-section", &ic::PLUS, t!("rune.sections.new"), false)
+                .on_press(|s: &mut App, tx: &mut Tx| crate::tabs::sections::sessions::create(s, None, tx))))
             .child(home.on_press(|s: &mut App, tx: &mut Tx| {
                 s.toggle_home(tx);
             }))
@@ -346,7 +355,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         });
         let projects_hdr_options = first_proj_hdr.is_some() && options_hdr == first_proj_hdr;
         let projects_collapsed = super::state(s).collapsed.contains("projects");
-        let fallback_header = options_hdr.is_none().then(|| section_head::list_header(s, p));
+        let fallback_header = options_hdr.is_none().then(|| section::drop_target(s, p, section_head::list_header(s, p), "list", None));
         let mut y = if band.is_some() && pinned.is_some() {
             rune::memo::layout_with("pinned-area", |r| r[3].max(0.0).round() as i32).unwrap_or(0) as f32
         } else {
@@ -445,7 +454,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                     projects_hdr_options,
                     projects_collapsed,
                 );
-                blocks = blocks.child(proj_hdr.pr(pad_end));
+                blocks = blocks.child(section::drop_target(s, p, proj_hdr.pr(pad_end), "projects", None));
             }
             if projects_collapsed && matches!(section.heading, Some(SectionHeading::Project { .. })) {
                 i = sec_end;
@@ -468,11 +477,11 @@ pub fn view(s: &App, p: &Pal) -> El {
                 && !is_first
                 && last_block_line != Some(sec_end - 1)
                 && !editing_section.is_some_and(|eid| matches!(&section.heading, Some(SectionHeading::User { id, .. }) if id.as_str() == eid))
-                && !deferred_focus.as_deref().is_some_and(|k| k.strip_prefix("nav-sec-hdr-") == Some(section.id.as_str()))
+                && !deferred_focus.as_deref().is_some_and(|k| k.strip_prefix("nav-sec-hdr-").or_else(|| k.strip_prefix("nav-footer-")) == Some(section.id.as_str()))
                 && !section_dragged(groups_drag, &section.id)
             {
                 let sec_top = y + above;
-                let mut sec_h = 0.0_f32;
+                let mut sec_h = if section::has_footer(section) { section_head::H } else { 0.0 };
                 let mut has_header = false;
                 let mut scan_first_row = true;
                 let mut keep_section = false;
@@ -517,7 +526,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                     NavLine::Header { .. } => {
                         let options = !projects_hdr_options && options_hdr == Some(i);
                         let el = match &section.heading {
-                            Some(SectionHeading::User { id, name }) => user_header(s, p, section, id, name),
+                            Some(SectionHeading::User { id, name, .. }) => user_header(s, p, section, id, name),
                             _ => render_section_header(s, p, section, options),
                         };
                         header = Some(el.focus_return("nav-sessions-panes"));
@@ -555,13 +564,20 @@ pub fn view(s: &App, p: &Pal) -> El {
             if let Some((from, run)) = gap_run.take() {
                 rows.push(crate::view::sidebar::sections::band_spacer(format!("nav-gap-{}-{from}", section.id), run));
             }
+            if section::has_footer(section) {
+                rows.push(section::footer(p, section).focus_return("nav-sessions-panes"));
+                y += section_head::H;
+            }
             let rows = (!rows.is_empty()).then_some(rows);
             let rail = matches!(section.heading, Some(SectionHeading::Project { .. } | SectionHeading::Server { .. }))
                 .then_some(p.border_muted);
             let block = crate::view::sidebar::sections::section_block(s, &section.id, above, header, rows, false, 0.0, rail, virtual_band);
-            blocks = blocks.child(match section.heading {
-                Some(SectionHeading::Project { .. }) => group_drag::block(block, &section.id, groups_drag),
-                _ => block,
+            let block = if under_project { group_drag::block(block, &section.id, groups_drag) } else { block };
+            blocks = blocks.child(match &section.heading {
+                Some(SectionHeading::User { id, .. }) => section::drop_target(s, p, block, &section.id, Some(id)),
+                Some(SectionHeading::Hidden | SectionHeading::Running) | None => block,
+                // Leaving a section restores automatic grouping; the session's project and status stay put.
+                _ => section::drop_target(s, p, block, &section.id, None),
             });
         }
         flush_blocks(blocks, &mut block_gap_run)
@@ -708,6 +724,7 @@ fn project_group_spans(s: &App) -> Vec<(String, [f32; 2])> {
                 }
             }
         }
+        if section::has_footer(section) { sec_h += section_head::H; }
         if under_project {
             out.push((section.id.clone(), [sec_top, sec_h]));
         }

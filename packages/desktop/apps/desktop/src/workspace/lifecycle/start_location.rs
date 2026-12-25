@@ -464,9 +464,8 @@ pub(crate) fn scratch_default(s: &App) -> bool {
     s.settings.start_in == StartIn::Project && no_project(s)
 }
 
-#[derive(Clone, Copy)]
 pub(crate) enum Scratch {
-    New,
+    New(Option<String>),
     Pick,
 }
 
@@ -481,10 +480,14 @@ impl App {
         }
         let route = rune::Tracked::version(&self.route);
         let server = crate::servers::runtime::active(self).clone();
+        let picking = matches!(action, Scratch::Pick);
         let apply = move |s: &mut App, dir: String, tx: &mut rune::Tx| {
             tx.instant();
             match action {
-                Scratch::New => s.new_session_in(&dir, tx),
+                Scratch::New(section) => {
+                    s.new_session_in(&dir, tx);
+                    if let Some(id) = section { crate::tabs::sections::sessions::assign_draft(s, &id); }
+                }
                 Scratch::Pick => {
                     s.close_project_switcher(true);
                     s.set_draft_dir(dir);
@@ -503,7 +506,7 @@ impl App {
                 if route != rune::Tracked::version(&s.route) || crate::servers::runtime::active(s) != &server {
                     return;
                 }
-                if matches!(action, Scratch::Pick) && !s.kernel.slots.get(&crate::project_switcher::PROJECT_SWITCHER).is_open() {
+                if picking && !s.kernel.slots.get(&crate::project_switcher::PROJECT_SWITCHER).is_open() {
                     return;
                 }
                 match result {

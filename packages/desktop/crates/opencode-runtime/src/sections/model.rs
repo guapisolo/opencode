@@ -122,7 +122,6 @@ impl Doc {
                         let name = s["name"].as_str().unwrap_or_default().to_owned();
                         Some(Section { id, name, collapsed: s["collapsed"].as_bool().unwrap_or(false), members })
                     })
-                    .filter(|s| !s.members.is_empty())
                     .collect()
             })
             .unwrap_or_default();
@@ -149,19 +148,17 @@ impl Doc {
         self.sections.iter().find(|s| s.members.iter().any(|m| m == uid))
     }
 
-    /// Takes `uids` out of every section; a section left empty goes.
+    /// Membership changes never delete a named section.
     pub fn pull(&mut self, uids: &[String]) {
         if !uids.is_empty() {
             let remove = StrLookup::for_len(uids, doc_members(self));
             for s in &mut self.sections { s.members.retain(|m| !remove.contains(m.as_str())); }
         }
-        self.sections.retain(|s| !s.members.is_empty());
     }
 
     /// Keeps the sessions and the drafts still open; whether anything went.
     pub fn retain_open(&mut self, open: &[String]) -> bool {
         let drafts = self.sections.iter().flat_map(|s| &s.members).filter(|m| !lasting(m.as_str())).count();
-        if drafts == 0 && !self.sections.iter().any(|s| s.members.is_empty()) { return false; }
         let mut changed = false;
         if drafts > 0 {
             let open = StrLookup::for_len(open, drafts);
@@ -171,9 +168,7 @@ impl Doc {
                 changed |= s.members.len() != before_len;
             }
         }
-        let before_sections = self.sections.len();
-        self.sections.retain(|s| !s.members.is_empty());
-        changed || self.sections.len() != before_sections
+        changed
     }
 
     /// `name`, or with " 2", " 3"… after it while another section has it (case aside).
@@ -195,7 +190,6 @@ impl Doc {
                 fresh
             });
         }
-        self.sections.retain(|s| !s.members.is_empty());
     }
 }
 
@@ -229,8 +223,8 @@ fn section_pos(doc: &Doc, index: Option<&HashMap<String, usize>>, id: &str) -> O
 }
 
 /// Puts back into `doc` (from `split`, which only saw the `listed` tabs) every member of
-/// `before` that wasn't listed, a closed session's tab say. A section only they hold stays where
-/// it stood among the sections, unless it's `dropped`.
+/// `before` that wasn't listed, a closed session's tab say. Sections without open tabs, including
+/// empty ones, keep their place unless explicitly `dropped`.
 pub fn keep_unlisted(doc: &mut Doc, before: &Doc, listed: &[String], dropped: Option<&str>) {
     let before_total = doc_members(before);
     let listed = StrLookup::for_len(listed, before_total);
@@ -246,7 +240,6 @@ pub fn keep_unlisted(doc: &mut Doc, before: &Doc, listed: &[String], dropped: Op
         let unlisted: Vec<String> = sec.members.iter().filter(|m| {
             !listed.contains(m.as_str()) && in_doc.as_ref().map_or_else(|| doc.section_of(m.as_str()).is_none(), |s| !s.contains(m.as_str()))
         }).cloned().collect();
-        if unlisted.is_empty() { continue; }
         if let Some(set) = &mut in_doc { set.extend(unlisted.iter().cloned()); }
         if let Some(idx) = section_pos(doc, sec_pos.as_ref(), &sec.id) {
             doc.sections[idx].members.extend(unlisted);

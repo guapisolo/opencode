@@ -17,6 +17,84 @@ use crate::App;
 use crate::view::sidebar::project_head::{self, Place};
 use crate::view::sidebar::section_head;
 
+pub(super) fn drop_target(s: &App, p: &Pal, block: El, key: &str, id: Option<&str>) -> El {
+    use crate::tabs::sections::{self, sessions::{self, Dragged}};
+    use rune::PayloadHoverPhase;
+
+    if !s.settings.sidebar_sections() || sections::state(s).doc.sections.is_empty() { return block; }
+    let block = if s.kernel.slots.get(&super::DROP_TARGET).as_deref() == Some(key) {
+        block.fill(p.accent.alpha(0.12)).box_shadow(Pal::ring_in(p.accent.alpha(0.32)))
+    } else {
+        block
+    };
+    let key = Rc::<str>::from(key);
+    let dest = id.map(Rc::<str>::from);
+    let target = dest.clone();
+    block.accepts_payload(move |s: &App, payload| {
+        let doc = &sections::state(s).doc;
+        match payload.downcast_ref::<Dragged>() {
+            Some(Dragged::Session(uid)) => doc.section_of(uid).map(|sec| sec.id.as_str()) != target.as_deref(),
+            Some(Dragged::Section(id)) => target.as_deref().is_some_and(|to| to != id),
+            None => false,
+        }
+    }).on_payload_hover(move |s: &mut App, hover, tx| {
+        match hover.phase() {
+            PayloadHoverPhase::Enter => *s.kernel.slots.get_mut(&super::DROP_TARGET) = Some(key.clone()),
+            PayloadHoverPhase::Leave => *s.kernel.slots.get_mut(&super::DROP_TARGET) = None,
+            PayloadHoverPhase::Over => return,
+        }
+        tx.instant();
+    }).on_payload_drop_as(move |s: &mut App, drag: &Dragged, _, tx| {
+        tx.animated();
+        match (drag, dest.as_deref()) {
+            (Dragged::Session(uid), Some(id)) => sessions::add(s, uid, id),
+            (Dragged::Session(uid), None) => sessions::remove(s, uid),
+            (Dragged::Section(id), Some(target)) => {
+                if let Some(to) = sections::state(s).doc.sections.iter().position(|sec| sec.id == target) {
+                    sessions::reorder(s, id, to);
+                }
+            }
+            (Dragged::Section(_), None) => {}
+        }
+    })
+}
+
+pub(super) fn has_footer(sec: &Section) -> bool {
+    use super::super::model::{Row, SECTION_PREVIEW, SectionDisplay};
+    match sec.heading {
+        Some(SectionHeading::User { display: SectionDisplay::Preview, .. }) => sec.rows.is_empty() || !sec.hidden_sessions.is_empty(),
+        Some(SectionHeading::User { display: SectionDisplay::All, .. }) => sec.rows.is_empty()
+            || sec.rows.iter().filter(|r| matches!(r, Row::Session(sr) if sr.depth == 0)).nth(SECTION_PREVIEW).is_some(),
+        _ => false,
+    }
+}
+
+pub(super) fn footer(p: &Pal, sec: &Section) -> El {
+    let Some(SectionHeading::User { id, .. }) = &sec.heading else { unreachable!() };
+    let id = id.clone();
+    if sec.rows.is_empty() {
+        return row().w_full().h(section_head::H).pl(section_head::PAD_START).center_y()
+            .child(text(t!("rune.sections.drop")).font(crate::view::UI_SMALL).color(p.faint).truncate_fade());
+    }
+    let label = if sec.hidden_sessions.is_empty() {
+        t!("ui.common.showLess").to_owned()
+    } else {
+        format!("{} ({})", t!("ui.common.showMore"), sec.hidden_sessions.len())
+    };
+    row().key(format!("nav-footer-{}", sec.id)).role("button").label(label.clone()).w_full().h(section_head::H)
+        .pl(section_head::PAD_START).center_y().gap(6.0).radius(section_head::RADIUS).hover(p.hover).focus_inset(p)
+        .child(text(label).font(crate::view::UI_SMALL).color(p.muted).truncate_fade())
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            let expanded = &mut crate::tabs::sections::state_mut(s).expanded;
+            if expanded.remove(&id) {
+                tx.scroll_into_view_in(super::SCROLL_KEY, format!("nav-sec-hdr-{}", crate::tabs::sections::sessions::list_id(&id)));
+            } else {
+                expanded.insert(id.clone());
+            }
+            tx.animated();
+        })
+}
+
 fn section_title(heading: &SectionHeading) -> String {
     match heading {
         SectionHeading::Status(StatusBucket::NeedsYou) => t!("navigation.status.unread").to_owned(),
@@ -110,7 +188,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             )
                 .hash(&mut h),
             SectionHeading::Server { name } => (3u8, name.as_str()).hash(&mut h),
-            SectionHeading::User { id, name } => (4u8, id.as_str(), name.as_str()).hash(&mut h),
+            SectionHeading::User { id, name, .. } => (4u8, id.as_str(), name.as_str()).hash(&mut h),
             SectionHeading::Running => 5u8.hash(&mut h),
             SectionHeading::Hidden => 6u8.hash(&mut h),
             SectionHeading::Date(d) => (7u8, d.id()).hash(&mut h),

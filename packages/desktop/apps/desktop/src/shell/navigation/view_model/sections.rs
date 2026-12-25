@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 
 use super::{
     DateSection, FamilyRequest, HiddenMark, NavSession, Row, Section, SectionHeading, SessionEntry, Spec, SpecEntries,
-    Status, ViewInput,
+    SectionDisplay, SECTION_PREVIEW, Status, ViewInput,
 };
 
 pub(super) fn finish(
@@ -21,7 +21,11 @@ pub(super) fn finish(
     // Today can't collapse: at midnight its sessions would slide into a collapsed Yesterday.
     let collapsible = item.heading.is_some() && !matches!(item.heading, Some(SectionHeading::Date(DateSection::Today)));
     // Hidden starts folded: its id in `collapsed` means it was opened.
-    let collapsed = collapsible && input.collapsed.contains(&item.id) != (item.kind == super::SectionKind::Hidden);
+    let collapsed = match item.heading {
+        Some(SectionHeading::User { display: SectionDisplay::Standard { collapsed }, .. }) => collapsed,
+        Some(SectionHeading::User { display, .. }) => display == SectionDisplay::Folded,
+        _ => collapsible && input.collapsed.contains(&item.id) != (item.kind == super::SectionKind::Hidden),
+    };
     let selected_key = input.selected.as_deref();
     let vhdr_key = format!("nav-vhdr-{}", item.id);
     let (rows, hidden_mark, hidden_sessions, unread, read, running) = match item.entries {
@@ -49,9 +53,21 @@ pub(super) fn finish(
             let mut rows = Vec::with_capacity(if collapsed { 1 } else { entries.len() });
             let mut hidden_mark = None;
             let mut hidden_sessions: Vec<(ServerKey, SharedStr)> = Vec::new();
+            // Count roots, so an expanded subagent tree never loses its parent or its controls.
+            let preview = matches!(item.heading, Some(SectionHeading::User { display: SectionDisplay::Preview, .. }));
+            let selected_root = selected_key.filter(|_| preview && entries.len() > SECTION_PREVIEW).and_then(|key| {
+                let mut root = 0;
+                entries.iter().find_map(|e| {
+                    root += usize::from(e.depth == 0);
+                    (input.sessions[e.idx].key.as_ref() == key).then_some(root)
+                })
+            });
+            let limit = SECTION_PREVIEW - usize::from(selected_root.is_some_and(|i| i > SECTION_PREVIEW));
+            let mut root = 0;
             for mut e in entries {
                 let ses = &input.sessions[e.idx];
-                if !collapsed {
+                root += usize::from(e.depth == 0);
+                if !collapsed && (!preview || root <= limit || Some(root) == selected_root) {
                     rows.push(make_session_row(e));
                     continue;
                 }
