@@ -89,11 +89,14 @@ fn row_menu(s: &App) -> Menu {
         .item(Item::new("navv:toggle:count", t!("rune.navigation.row.count")).checked(nav.show_count).keep_open())
 }
 
-/// Actions: the row's hover buttons, toggles that stay open. Hide picks what its button does:
-/// off, always one choice, or ask each time; Manual (open tabs) has no Hide.
+/// Recent's New section command closes the menu. Row button toggles stay open.
 fn actions_menu(s: &App, manual: bool) -> Menu {
     let nav = &s.settings.new_navigation;
-    RowAction::ALL.iter().filter(|&&a| !(manual && a == RowAction::HideUntilReply)).fold(Menu::new(t!("rune.navigation.view.actions")).min_width(160.0), |m, &a| {
+    let mut menu = Menu::new(t!("rune.navigation.view.actions")).min_width(160.0);
+    if !manual && s.settings.sidebar_sections() {
+        menu = menu.item(Item::new("navv:newSection", t!("rune.sections.new")).icon(&ic::PLUS)).separator();
+    }
+    RowAction::ALL.iter().filter(|&&a| !(manual && a == RowAction::HideUntilReply)).fold(menu, |m, &a| {
         let on = nav.row_actions.contains(&a);
         if a != RowAction::HideUntilReply {
             return m.item(Item::new(format!("navv:action:{}", a.name()), a.label()).checked(on).keep_open());
@@ -180,6 +183,7 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
         return;
     }
     match rest {
+        "newSection" => crate::tabs::sections::sessions::create(s, None, tx),
         "toggle:time" => s.change_settings(|x| x.new_navigation.show_time = !x.new_navigation.show_time),
         "toggle:project" => s.change_settings(|x| x.new_navigation.show_project = !x.new_navigation.show_project),
         "toggle:server" => s.change_settings(|x| x.new_navigation.show_server = !x.new_navigation.show_server),
@@ -224,7 +228,7 @@ pub fn revealed_button(s: &App, p: &Pal) -> El {
         .menu_button(ANCHOR, |s: &mut App, tx: &mut Tx| {
             let mut targets = Vec::new();
             full_menu(s, &mut targets);
-            // Show on row and Actions are toggles: flipping one leaves the menu open.
+            // Row appearance and action toggles leave the menu open.
             let rows = |s: &App| full_menu(s, &mut Vec::new());
             let toggle = |s: &mut App, id: &str, tx: &mut Tx| {
                 tx.instant();
