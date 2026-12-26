@@ -127,7 +127,7 @@ pub(crate) fn session_add_to(s: &App, uid: &str) -> Menu {
 /// Runs an item [`session_add_to`] added; `false` for another id.
 pub(crate) fn run_session_menu(s: &mut App, uid: &str, id: &str, tx: &mut Tx) -> bool {
     match id {
-        "sec:new" => sec::sessions::create(s, uid, tx),
+        "sec:new" => sec::sessions::create(s, Some(uid), tx),
         "sec:out" => sec::sessions::remove(s, uid),
         _ => match id.strip_prefix("sec:in:") {
             Some(section) => sec::sessions::add(s, uid, section),
@@ -186,11 +186,18 @@ fn confirm_delete(s: &mut App, uids: Vec<String>, at: PopupAnchor, tx: &mut Tx) 
     });
 }
 
-/// A right-click on section `id`'s header in the Recent sidebar: rename, fold, remove.
+/// Actions on a Recent section, including keyboard alternatives to dragging.
 pub(super) fn recent_header(s: &mut App, id: &str, collapsed: bool, at: PopupAnchor, tx: &mut Tx) {
-    let Some(section) = sec::state(s).doc.get(id).cloned() else { return };
-    let menu = Menu::new(section.name.clone())
-        .min_width(192.0)
+    let sections = &sec::state(s).doc.sections;
+    let Some(pos) = sections.iter().position(|x| x.id == id) else { return };
+    let mut menu = Menu::new(sections[pos].name.clone()).min_width(192.0);
+    if s.settings.sidebar_sections() {
+        menu = menu.item(Item::new("new", t!("command.session.new")))
+            .item(Item::new("up", t!("sidebar.recent.moveUp")).enabled(pos > 0))
+            .item(Item::new("down", t!("sidebar.recent.moveDown")).enabled(pos + 1 < sections.len()))
+            .separator();
+    }
+    let menu = menu
         .item(Item::new("rename", t!("rune.sections.rename")))
         .item(Item::new("toggle", if collapsed { t!("rune.sections.expand") } else { t!("rune.sections.collapse") }))
         .item(Item::new("remove", t!("rune.sections.remove")));
@@ -200,7 +207,10 @@ pub(super) fn recent_header(s: &mut App, id: &str, collapsed: bool, at: PopupAnc
         tx.instant();
         match picked {
             Some("rename") => sec::start_rename(s, &id, tx),
-            Some("toggle") => sec::sessions::fold(s, &id),
+            Some("new") => s.new_session_for(Some(&id), tx),
+            Some("toggle") => sec::toggle(s, &id, tx),
+            Some("up") => sec::sessions::reorder(s, &id, pos.saturating_sub(1)),
+            Some("down") => sec::sessions::reorder(s, &id, pos + 1),
             Some("remove") => sec::remove_section(s, &id, tx),
             _ => {}
         }

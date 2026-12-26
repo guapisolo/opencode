@@ -746,11 +746,13 @@ impl App {
         }
     }
 
-    /// `+`, ⌘T and New session: a new "New session" draft tab, as Desktop's `openDraft`, where
+    /// `+`, ⌘T and section actions open a new draft tab where
     /// Settings › New sessions start in says (`start_location`): the server's default directory,
     /// or the open session's, draft's or Home page's project. Without one it's the home folder
     /// (`App::home_folder`), else on Home and in Settings the last used or first listed project.
-    pub fn new_session(&mut self, tx: &mut Tx) {
+    pub fn new_session(&mut self, tx: &mut Tx) { self.new_session_for(None, tx); }
+
+    pub(crate) fn new_session_for(&mut self, section: Option<&str>, tx: &mut Tx) {
         let home = self.settings_open() || self.route == Route::Home;
         if home && crate::projects::home::is_verifying(self) {
             return;
@@ -773,7 +775,7 @@ impl App {
                 let last = self.last_used_project().or_else(|| self.projects.first()).filter(|_| home)?;
                 Some(start_location::Here::Page(last.directory.clone()))
             });
-        let dir = start_location::resolve_for_new_session(self, here, home);
+        let dir = start_location::resolve_for_new_session(self, here, home, section);
         if home && dir.is_none() { return; }
         self.close_settings();
         self.close_picker(false);
@@ -785,6 +787,7 @@ impl App {
             *self.default_dir = dir;
         }
         self.new_draft_tab(tx);
+        if let Some(id) = section { crate::tabs::sections::sessions::assign_draft(self, id); }
         if self.fixture_run.stage.is_none() && auto_focus_composer(tx) { self.composer.focused = true; }
         tx.settle();
     }

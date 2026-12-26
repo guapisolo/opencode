@@ -199,6 +199,10 @@ impl crate::Settings {
         self.snooze_tabs.unwrap_or(false)
     }
 
+    pub fn sidebar_sections(&self) -> bool {
+        self.sidebar_sections.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
+    }
+
     /// Experimental › New Code Mode timeline (`general.newCodeModeTimeline`, `opencode#67515`):
     /// flatten Code Mode scripts into native timeline rows even when `full_codemode` is on (on by
     /// default unless turned off).

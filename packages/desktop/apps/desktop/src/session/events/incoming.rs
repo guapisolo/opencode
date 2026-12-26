@@ -113,6 +113,9 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                     .cloned()
                     .collect();
                 pruned = s.prune_deleted_session_tabs(&server, &to_prune, tx);
+                for del in &to_prune {
+                    crate::tabs::sections::sessions::remove(s, &crate::tabs::session_uid(&server, del));
+                }
                 moved = pruned && open_deleted && !keep_child;
                 let mark_missing = !pruned || keep_child;
                 let tab_hits: Option<HashSet<&str>> = (mark_missing && ids.len() > 2 && Tracked::untracked(&s.tabs).len() > 16).then(|| {

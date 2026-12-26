@@ -22,11 +22,12 @@ enum NewSessionRetry {
     AwaitingDirectory {
         server: ServerKey,
         seq: u64,
+        section: Option<Box<str>>,
     },
 }
 
 enum RetryEvent<'a> {
-    Begin { server: ServerKey, seq: u64 },
+    Begin { server: ServerKey, seq: u64, section: Option<&'a str> },
     Answered { server: &'a ServerKey, seq: u64, dir: &'a str },
     Cancel { server: &'a ServerKey },
     CancelAll,
@@ -35,7 +36,7 @@ enum RetryEvent<'a> {
 
 enum RetryEffect {
     None,
-    OpenNewSession,
+    OpenNewSession(Option<Box<str>>),
 }
 
 fn retry_touches(state: &NewSessionRetry, event: &RetryEvent<'_>) -> bool {
@@ -46,7 +47,7 @@ fn retry_touches(state: &NewSessionRetry, event: &RetryEvent<'_>) -> bool {
             server == *target
         }
         (
-            NewSessionRetry::AwaitingDirectory { server, seq },
+            NewSessionRetry::AwaitingDirectory { server, seq, .. },
             RetryEvent::Answered { server: reply_server, seq: reply_seq, dir },
         ) => server == *reply_server && *seq <= *reply_seq && dir.is_empty(),
         (
@@ -58,38 +59,38 @@ fn retry_touches(state: &NewSessionRetry, event: &RetryEvent<'_>) -> bool {
 
 fn step(state: &mut NewSessionRetry, event: RetryEvent<'_>) -> RetryEffect {
     match (std::mem::take(state), event) {
-        (_, RetryEvent::Begin { server, seq }) => {
-            *state = NewSessionRetry::AwaitingDirectory { server, seq };
+        (_, RetryEvent::Begin { server, seq, section }) => {
+            *state = NewSessionRetry::AwaitingDirectory { server, seq, section: section.map(Box::from) };
             RetryEffect::None
         }
         (_, RetryEvent::CancelAll) | (NewSessionRetry::Idle, _) => RetryEffect::None,
-        (NewSessionRetry::AwaitingDirectory { server, seq }, RetryEvent::Cancel { server: target }) => {
+        (NewSessionRetry::AwaitingDirectory { server, seq, section }, RetryEvent::Cancel { server: target }) => {
             if server != *target {
-                *state = NewSessionRetry::AwaitingDirectory { server, seq };
+                *state = NewSessionRetry::AwaitingDirectory { server, seq, section };
             }
             RetryEffect::None
         }
         (
-            NewSessionRetry::AwaitingDirectory { server, seq },
+            NewSessionRetry::AwaitingDirectory { server, seq, section },
             RetryEvent::Answered { server: reply_server, seq: reply_seq, dir },
         ) => {
             // Only a matching or newer empty reply cancels the retry (stale replies are already
             // filtered in `answered`); a non-empty reply keeps it armed for the next poll.
             if server != *reply_server || reply_seq < seq || !dir.is_empty() {
-                *state = NewSessionRetry::AwaitingDirectory { server, seq };
+                *state = NewSessionRetry::AwaitingDirectory { server, seq, section };
             }
             RetryEffect::None
         }
         (
-            NewSessionRetry::AwaitingDirectory { server, seq },
+            NewSessionRetry::AwaitingDirectory { server, seq, section },
             RetryEvent::Poll { server: current, still_valid, has_directory },
         ) => {
             if !still_valid || server != *current {
                 RetryEffect::None
             } else if has_directory {
-                RetryEffect::OpenNewSession
+                RetryEffect::OpenNewSession(section)
             } else {
-                *state = NewSessionRetry::AwaitingDirectory { server, seq };
+                *state = NewSessionRetry::AwaitingDirectory { server, seq, section };
                 RetryEffect::None
             }
         }
@@ -278,13 +279,13 @@ pub(crate) fn poll_pending_new_session(s: &mut App, tx: &mut rune::Tx) -> bool {
         && s.opening.is_none()
         && !crate::projects::home::is_verifying(s)
         && matches!(&*s.source, Source::Live { requests: Some(_), .. });
-    let RetryEffect::OpenNewSession = step_retry(
+    let RetryEffect::OpenNewSession(section) = step_retry(
         s,
         RetryEvent::Poll { server: &current, still_valid, has_directory },
     ) else {
         return false;
     };
-    s.new_session(tx);
+    s.new_session_for(section.as_deref(), tx);
     if *s.route != crate::Route::Home && *s.gestures.home_open {
         *s.gestures.home_open = false;
     }
@@ -415,15 +416,15 @@ pub(crate) fn resolve(s: &mut App, here: Option<Here>) -> Option<String> {
     resolve_inner(s, here).0
 }
 
-/// Like [`resolve`], also recording a single pending `App::new_session` retry when a live
+/// Like [`resolve`], keeping the requested section with the pending retry when a live
 /// Home/Settings request (`defer_on_wait`) had to ask the server for `DefaultDirectory`.
-pub(crate) fn resolve_for_new_session(s: &mut App, here: Option<Here>, defer_on_wait: bool) -> Option<String> {
+pub(crate) fn resolve_for_new_session(s: &mut App, here: Option<Here>, defer_on_wait: bool, section: Option<&str>) -> Option<String> {
     let (dir, asked_seq) = resolve_inner(s, here);
     let Some(seq) = asked_seq.filter(|_| dir.is_none() && defer_on_wait && !s.window.is_settings()) else {
         cancel_pending_new_session(s);
         return dir;
     };
-    step_retry(s, RetryEvent::Begin { server: crate::servers::runtime::current(), seq });
+    step_retry(s, RetryEvent::Begin { server: crate::servers::runtime::current(), seq, section });
     None
 }
 

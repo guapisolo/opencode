@@ -54,8 +54,8 @@ pub(crate) enum Undoable {
     Unqueued { server: ServerKey, session: String, removed: opencode_feature_inbox::queue::Removed },
     /// A comment box closed with words in it (`what` says which): it opens again with them.
     Comment(crate::line_comments::Discarded),
-    /// Side tab sections as they were before one was removed: they come back, tabs and all.
-    Sections(Box<crate::tabs::sections::Doc>),
+    /// Restore just this section, preserving edits made while the toast was visible.
+    Section { index: usize, section: Box<crate::tabs::sections::Section> },
     /// Several sessions deleted at once (`tabs::sections::delete`, sidebar bulk delete), each on
     /// its server with its subagents and hidden tabs: as `Deleted`, sent only when the toast goes.
     DeletedMany(Vec<crate::session_menu::DeletedEntry>),
@@ -478,7 +478,7 @@ fn run(s: &mut App, what: Undoable, toast: u64, tx: &mut Tx) {
             let _ = crate::servers::runtime::with_server(s, &server, |s| s.unwithdraw(&session, removed));
         }
         Undoable::Comment(discarded) => s.restore_discarded_comment(discarded, tx),
-        Undoable::Sections(doc) => crate::tabs::sections::put_back(s, *doc, toast),
+        Undoable::Section { index, section } => crate::tabs::sections::put_back(s, index, *section, toast),
         Undoable::Snoozed { uid, shown } => crate::tabs::snooze::wake(s, &uid, crate::tabs::snooze::How::Undone { shown }, tx),
     }
 }

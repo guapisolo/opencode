@@ -479,6 +479,7 @@ impl App {
                 tab.directory.clone_from(&dir);
                 self.forget_new_worktree();
             }
+            if let Some(uid) = &current_empty { tabs::sections::sessions::remove(self, uid); }
             current_empty.is_some()
         };
         if !reused {
@@ -550,6 +551,8 @@ impl App {
         let Route::Draft(draft) = (*self.route).clone() else { return None };
         let idx = self.tabs.iter().position(|t| t.id == draft)?;
         self.tabs[idx] = Tab::session(id, "", directory);
+        let uid = self.tabs[idx].uid();
+        tabs::sections::sessions::replace(self, &draft, uid);
         crate::view::sidebar::rows::start_at_top(self, tx);
         self.promote_draft_blobs(&draft, id);
         self.forget_draft_history(&draft);
@@ -567,6 +570,7 @@ impl App {
             None if matches!(&*self.route, Route::Session { server: s, id: r } if s == server && r == id) => self.tabs.push(back),
             None => return,
         }
+        tabs::sections::sessions::replace(self, &tabs::session_uid(server, id), draft.to_owned());
         self.save_tabs();
     }
 

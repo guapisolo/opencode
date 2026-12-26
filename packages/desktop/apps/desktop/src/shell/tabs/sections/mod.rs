@@ -3,7 +3,7 @@
 //!
 //! Every window shares one set of sections (`sidebar.sections` in the global store, changes
 //! carried live to the other windows); each window's tab order is its list's (`model`): a closed
-//! draft leaves its section, and a section left empty goes. A closed session stays in its section,
+//! draft leaves its section, even if that leaves it empty. A closed session stays in its section,
 //! which the Recent sidebar lists too (`sessions`).
 
 mod old_groups;
@@ -42,6 +42,7 @@ const _: () =
 #[derive(Default)]
 pub struct SectionsState {
     pub doc: Doc,
+    pub expanded: FxHashSet<String>,
     pub selection: select::Selection,
     pub naming: naming::Naming,
     pub drag: drag::DragState,
@@ -571,7 +572,9 @@ pub fn adopt(s: &mut App, doc: Doc) -> bool {
     if state(s).doc == doc {
         return false;
     }
-    state_mut(s).doc = doc;
+    let st = state_mut(s);
+    st.doc = doc;
+    st.expanded.retain(|id| st.doc.get(id).is_some());
     prune_live_rects(s);
     let mut order: Vec<String> = s.tabs.iter().filter(|t| crate::tabs::pins::holds(s, t)).map(Tab::uid).collect();
     order.extend(listed_uids(s));
@@ -597,7 +600,9 @@ fn prune_live_rects(s: &App) {
 }
 
 pub(crate) fn update(s: &mut App, f: impl FnOnce(&mut Doc)) {
-    f(&mut state_mut(s).doc);
+    let st = state_mut(s);
+    f(&mut st.doc);
+    st.expanded.retain(|id| st.doc.get(id).is_some());
     prune_live_rects(s);
     save(s);
 }

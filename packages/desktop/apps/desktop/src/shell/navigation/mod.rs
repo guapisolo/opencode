@@ -298,7 +298,7 @@ fn section_rc_bytes(sec: &Rc<model::Section>, seen_bytes: &mut HashSet<usize>) -
                 .saturating_add(name.capacity())
                 .saturating_add(shelf.as_ref().map_or(0, |l| source::rc_str_bytes(&l.first_uid, seen_bytes))),
             model::SectionHeading::Server { name } => name.capacity(),
-            model::SectionHeading::User { id, name } => id.capacity().saturating_add(name.capacity()),
+            model::SectionHeading::User { id, name, .. } => id.capacity().saturating_add(name.capacity()),
             model::SectionHeading::Status(_)
             | model::SectionHeading::Date(_)
             | model::SectionHeading::Running
@@ -436,7 +436,7 @@ impl Feature<App> for NewNavigationFeature {
     }
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
-        builder.register_slot(&NEW_NAV);
+        builder.register_slot(&NEW_NAV).register_slot(&list::DROP_TARGET);
         builder.register_slot(&pin_drag::PIN_DRAG);
         builder.register_slot(&pin_drag::PIN_LIVE);
         list::group_drag::register(builder);

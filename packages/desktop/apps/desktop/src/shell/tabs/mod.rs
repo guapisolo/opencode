@@ -326,14 +326,11 @@ pub fn draft_id() -> String {
 /// How many closed tabs Desktop keeps for reopening (`CLOSED_TAB_LIMIT`).
 pub const CLOSED_LIMIT: usize = 100;
 
-/// The side tab section a tab was in when closed, so ⇧⌘T puts it back in its section (even
-/// recreating a 1-tab section that dissolved when its last tab closed).
+/// A closed tab's position in its section. The section itself stays in `sidebar.sections`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ClosedGroup {
     pub id: String,
-    pub name: String,
     pub member_index: usize,
-    pub collapsed: bool,
 }
 
 /// A closed session tab and the place it had (`TabStorage.ClosedTab`). `prompted`: its session

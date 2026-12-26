@@ -16,7 +16,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub(crate) use branches::branch_dirs;
 
 use super::nav_key;
-use super::view_model::{NavProject, NavServer, NavSession, SharedSlice, Status, SubagentView, UserSection, ViewInput};
+use super::view_model::{NavProject, NavServer, NavSession, SectionDisplay, SharedSlice, Status, SubagentView, UserSection, ViewInput};
 use crate::tabs::pins::{self, PinItem};
 use crate::{App, Route, TabStatus};
 
@@ -770,6 +770,8 @@ pub fn collect_input(s: &App) -> ViewInput {
             Rc::make_mut(row).title = next.into_boxed_str();
         }
     }
+    let sections = crate::tabs::sections::state(s);
+    let enabled = s.settings.sidebar_sections();
     ViewInput {
         sessions: SharedSlice::from(sessions),
         drafts: SharedSlice::from(drafts),
@@ -780,12 +782,15 @@ pub fn collect_input(s: &App) -> ViewInput {
         projects,
         collapsed: nav_state.collapsed.share(),
         subagents,
-        user_sections: crate::tabs::sections::state(s)
-            .doc
-            .sections
-            .iter()
-            .map(|x| UserSection { id: x.id.clone(), name: x.name.clone(), members: x.members.clone() })
-            .collect(),
-        group_order: crate::tabs::sections::state(s).group_order.iter().cloned().collect(),
+        user_sections: sections.doc.sections.iter().map(|x| {
+            let display = match (enabled, x.collapsed) {
+                (false, collapsed) => SectionDisplay::Standard { collapsed },
+                (true, true) => SectionDisplay::Folded,
+                (true, false) if sections.expanded.contains(&x.id) => SectionDisplay::All,
+                (true, false) => SectionDisplay::Preview,
+            };
+            UserSection { id: x.id.clone(), name: x.name.clone(), members: x.members.clone(), display }
+        }).collect(),
+        group_order: sections.group_order.iter().cloned().collect(),
     }
 }
