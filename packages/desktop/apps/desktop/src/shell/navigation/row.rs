@@ -115,13 +115,21 @@ fn render_draft_row(s: &App, p: &Pal, d: &DraftRow, selected: bool, pos: usize, 
         let id = d.draft.id.as_ref().to_owned();
         return wrap.retained(&slot.sidebar_draft_region, move |s: &App, cx: &mut rune::Cx<App>| {
             let p = &crate::view::WindowPalette::sync_retained(s, cx);
-            let title = crate::tabs::draft_title(super::drafts::draft_text_untracked(s, &id));
+            let title = draft_label(s, &uid, super::drafts::draft_text_untracked(s, &id));
             crate::view::note_draft_title_rendered(s, &id);
             render_draft_row_inner(p, &uid, &id, title, true, pos, size)
         });
     }
-    let title = crate::tabs::draft_title(Some(&d.draft.preview));
+    let title = draft_label(s, &d.uid, Some(&d.draft.preview));
     wrap.child(render_draft_row_inner(p, d.uid.as_str(), d.draft.id.as_ref(), title, selected, pos, size))
+}
+
+fn draft_label(s: &App, uid: &str, preview: Option<&str>) -> String {
+    let title = crate::tabs::draft_title(preview);
+    match crate::tabs::sections::state(s).doc.section_of(uid) {
+        Some(sec) if s.settings.sidebar_sections() => format!("{} · {title}", sec.name),
+        _ => title,
+    }
 }
 
 fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected: bool, pos: usize, size: usize) -> El {
@@ -269,6 +277,8 @@ fn render_session_row(
     // Read `PIN_DRAG` outside the row's `rune::memo` so the sidebar region subscribes to it; the
     // row's drag offset and lifted flag join `row_ver` so only rows whose place changes rebuild.
     let draggable = sr.pinned && sr.depth == 0 && !sr.archived;
+    let section_drag = s.settings.sidebar_sections() && !sr.pinned && !sr.archived && !info.hidden
+        && sr.depth == 0 && !crate::tabs::sections::state(s).doc.sections.is_empty();
     let (drag_offset, drag_lifted) = if draggable {
         let drag = s.kernel.slots.get(&super::pin_drag::PIN_DRAG);
         (drag.offset(sr.uid()), drag.lifted(sr.uid()))
@@ -289,7 +299,7 @@ fn render_session_row(
             (&*info.directory, info.project_id.as_deref(), &*info.project_name, project_key),
             (info.running_children, info.status, info.activity, info.archived, info.hidden),
             (sr.status, sr.depth, sr.subagents, sr.pinned, selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
-            (drag_offset.to_bits(), drag_lifted),
+            (drag_offset.to_bits(), drag_lifted, section_drag),
             (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected, heard),
             (design, actions, server_label.as_deref(), age),
         )
@@ -470,6 +480,11 @@ fn render_session_row(
                 .children(heard.map(|tab| crate::view::sidebar::pins::speaker_mark(p, tab)))
                 .children(sr.subagents.map(|view| subagent_toggle(p, sr, view)));
             let row_el = if draggable { pinned_drag(row_el, sr.uid(), drag_offset, drag_lifted) } else { row_el };
+            let row_el = if section_drag {
+                row_el.drag_payload(crate::tabs::sections::sessions::Dragged::Session(sr.uid().to_owned()))
+            } else {
+                row_el
+            };
             if muted || has_draft {
                 let tab_status = match sr.status {
                     Status::Working => Some(rune_kit::shell::TabItemStatus::Busy),

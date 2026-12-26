@@ -275,10 +275,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     })
 }
 
-/// Section `id`'s header in the Recent sidebar (`key`): the same header over its sessions, folded
-/// by the list's own collapse state. Folded, it counts them and shows the most pressing `status`
-/// among them. A press folds it, a double press or Rename section names it in place, the end slot
-/// removes it (its sessions go back to the list) and a right-click opens its menu.
+/// Recent shows the most pressing status among rows hidden by folding or the preview limit.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn recent(s: &App, p: &Pal, key: &str, id: &str, name: &str, collapsed: bool, count: usize, status: Option<TabItemStatus>) -> El {
     let editing = sec::state(s).naming.editing().filter(|(cur, _)| *cur == id).map(|(_, field)| field);
@@ -287,28 +284,53 @@ pub(crate) fn recent(s: &App, p: &Pal, key: &str, id: &str, name: &str, collapse
             .w_full().h(H).center_y().radius(section_head::RADIUS).focus_inset(p));
         return head.child(name_field(p, field, section_head::PAD_START, section_head::RADIUS));
     }
-    let shown_status = status.filter(|_| collapsed);
+    let anchor = format!("nav-section-menu-{id}");
+    let open = s.popup.open_at(&anchor);
+    let sections = s.settings.sidebar_sections();
+    let narrow = crate::view::sidebar::effective_w(s) < 180.0;
     let mut h = DefaultHasher::new();
     1u8.hash(&mut h);
     hash_env(p, &mut h);
-    (key, id, name, collapsed, collapsed.then_some(count), shown_status, s.settings.new_navigation.show_count).hash(&mut h);
+    (key, id, name, collapsed, count, status, open, narrow, sections, s.settings.new_navigation.show_count).hash(&mut h);
     let ver = h.finish();
     rune::memo(key, ver, || {
         let head = section_head::motion(row().key(key).role("button").label(if collapsed { format!("{name} ({count})") } else { name.to_owned() }).expanded(!collapsed)
             .w_full().h(H).center_y().radius(section_head::RADIUS).focus_inset(p));
-        let slot = removable_end_slot(p, id, shown_status);
+        let (head, tail) = if sections {
+            (head.drag_payload(sec::sessions::Dragged::Section(id.to_owned())), recent_tail(p, id, anchor, open, narrow, collapsed, count, status))
+        } else {
+            (head, section_head::tail(removable_end_slot(p, id, status)))
+        };
         let id: Rc<str> = Rc::from(id);
         let (toggle_id, rename_id, menu_id) = (Rc::clone(&id), Rc::clone(&id), id);
         head.hover(p.hover).pl(section_head::PAD_START).pr(section_head::PAD_END).gap(section_head::GAP)
             .child(section_head::heading(name.to_owned(), section_head::heading_ink(p), Some(p.muted), false))
             .children(section_head::folded_count(s, p, collapsed, count))
             .child(el().grow(1.0))
-            .child(section_head::tail(slot))
-            .on_press(move |s: &mut App, _: &mut Tx| sec::sessions::fold(s, &toggle_id))
+            .child(tail)
+            .on_press(move |s: &mut App, tx: &mut Tx| sec::toggle(s, &toggle_id, tx))
             .on_double_press(move |s: &mut App, tx: &mut Tx| sec::start_rename(s, &rename_id, tx))
             .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| super::menu::recent_header(s, &menu_id, collapsed, press.into(), tx))
     })
 }
+
+#[allow(clippy::too_many_arguments)]
+fn recent_tail(p: &Pal, id: &str, anchor: String, open: bool, narrow: bool, collapsed: bool, count: usize, status: Option<TabItemStatus>) -> El {
+    let more_id = id.to_owned();
+    let more = opencode_ui::popup::dots_menu_button(p, anchor.clone(), t!("common.moreOptions"), super::row::SLOT, open,
+        move |s: &mut App, tx: &mut Tx| super::menu::recent_header(s, &more_id, collapsed, rune::PopupAnchor::Key(anchor.clone()), tx));
+    if narrow {
+        return section_head::tail(action_end_slot(p, status, more));
+    }
+    let new_id = id.to_owned();
+    let new = row().key(format!("nav-section-new-{id}")).role("button").label_static(t!("command.session.new")).help(t!("command.session.new"))
+        .size(super::row::SLOT, super::row::SLOT).center().radius(4.0).focus_inset(p).hover(p.hover).press(p.pressed)
+        .on_press(move |s: &mut App, tx: &mut Tx| s.new_session_for(Some(&new_id), tx))
+        .child(icon(&ic::EDIT, 14.0).color(p.icon_muted));
+    let more = if open || count == 0 || session_view::style::hover_none() { more } else { more.group_opacity(0.0, 1.0) };
+    section_head::tail(more).child(if count == 0 { new } else { action_end_slot(p, status, new) })
+}
+
 /// The name field: a quiet well the width of a tab's pill under a hairline accent ring, the name
 /// selected so typing replaces it, its text on the label's spine.
 fn name_field(p: &Pal, field: &rune::TextEdit, pad_x: f32, radius: f32) -> El {

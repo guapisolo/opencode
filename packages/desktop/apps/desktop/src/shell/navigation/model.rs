@@ -207,8 +207,14 @@ const _: () = assert!(std::mem::size_of::<NavProject>() <= 48);
 pub struct UserSection {
     pub id: String,
     pub name: String,
+    pub display: SectionDisplay,
     pub members: Vec<String>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionDisplay { Standard { collapsed: bool }, Folded, Preview, All }
+
+pub const SECTION_PREVIEW: usize = 10;
 
 #[derive(Clone)]
 pub struct ViewInput {
@@ -306,7 +312,7 @@ pub enum SectionHeading {
     Project { server: Option<ServerKey>, project_id: Option<String>, name: String, shelf: Option<RunningLink> },
     Server { name: String },
     /// A person's own section (`tabs::sections`), drawn with side tabs' header.
-    User { id: String, name: String },
+    User { id: String, name: String, display: SectionDisplay },
     Running,
     Hidden,
 }
@@ -512,7 +518,7 @@ pub struct Section {
     pub collapsed: bool,
     pub rows: Vec<Row>,
     pub hidden_mark: Option<HiddenMark>,
-    /// All sessions hidden while this section is collapsed (any status: Idle/Unread/Failed/Working/Approval/Question).
+    /// Sessions hidden by folding or by the section preview.
     pub hidden_sessions: Rc<[(ServerKey, SharedStr)]>,
     /// Every session the section holds, shown or not, by read state (`opencode#69404`).
     pub unread: Rc<[(ServerKey, SharedStr)]>,

@@ -765,6 +765,7 @@ pub fn collect_input(s: &App) -> ViewInput {
             Rc::make_mut(row).title = next.into_boxed_str();
         }
     }
+    let sections = crate::tabs::sections::state(s);
     ViewInput {
         sessions: SharedSlice::from(sessions),
         drafts: SharedSlice::from(drafts),
@@ -775,12 +776,24 @@ pub fn collect_input(s: &App) -> ViewInput {
         projects,
         collapsed: nav_state.collapsed.share(),
         subagents,
-        user_sections: crate::tabs::sections::state(s)
+        user_sections: sections
             .doc
             .sections
             .iter()
-            .map(|x| UserSection { id: x.id.clone(), name: x.name.clone(), members: x.members.clone() })
+            .map(|x| {
+                use super::model::SectionDisplay;
+                let display = if !s.settings.sidebar_sections() {
+                    SectionDisplay::Standard { collapsed: x.collapsed }
+                } else if x.collapsed {
+                    SectionDisplay::Folded
+                } else if sections.expanded.contains(&x.id) {
+                    SectionDisplay::All
+                } else {
+                    SectionDisplay::Preview
+                };
+                UserSection { id: x.id.clone(), name: x.name.clone(), members: x.members.clone(), display }
+            })
             .collect(),
-        group_order: crate::tabs::sections::state(s).group_order.iter().cloned().collect(),
+        group_order: sections.group_order.iter().cloned().collect(),
     }
 }

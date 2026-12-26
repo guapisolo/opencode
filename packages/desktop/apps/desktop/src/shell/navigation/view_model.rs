@@ -295,17 +295,6 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
 
     let draft_rows = build_draft_rows(&input.drafts);
 
-    let mut body_sessions: Vec<usize> = Vec::with_capacity(placed.len());
-    let mut shelf_list: Vec<usize> = Vec::new();
-    for &idx in &placed {
-        if settings.running_tray() && status_of(idx, &input.sessions[idx]) == Status::Working {
-            shelf_list.push(idx);
-        } else {
-            body_sessions.push(idx);
-        }
-    }
-    let shelf_entries = build_entries(shelf_list, &cmp_started);
-
     let mut specs = vec![
         Spec { id: "drafts".into(), kind: SectionKind::Drafts, heading: None, entries: SpecEntries::Drafts(draft_rows) },
         Spec::sessions("pinned", SectionKind::Pinned, None, pinned_entries),
@@ -317,7 +306,9 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         let in_user: FxHashMap<&str, usize> =
             input.user_sections.iter().enumerate().flat_map(|(i, u)| u.members.iter().map(move |m| (m.as_str(), i))).collect();
         let mut lists: Vec<Vec<usize>> = vec![Vec::new(); input.user_sections.len()];
-        body_sessions.retain(|&idx| match in_user.get(&*input.sessions[idx].uid) {
+        placed.retain(|&idx| match in_user.get(&*input.sessions[idx].uid) {
+            Some(&i) if matches!(input.user_sections[i].display, SectionDisplay::Standard { .. })
+                && settings.running_tray() && status_of(idx, &input.sessions[idx]) == Status::Working => true,
             Some(&i) => {
                 lists[i].push(idx);
                 false
@@ -325,11 +316,14 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             None => true,
         });
         for (u, list) in input.user_sections.iter().zip(lists) {
-            let heading = SectionHeading::User { id: u.id.clone(), name: u.name.clone() };
+            let heading = SectionHeading::User { id: u.id.clone(), name: u.name.clone(), display: u.display };
             specs.push(Spec::sessions(crate::tabs::sections::sessions::list_id(&u.id), SectionKind::User, Some(heading), build_entries(list, &cmp_recent)));
         }
     }
 
+    let (shelf_list, body_sessions): (Vec<_>, Vec<_>) = placed.into_iter()
+        .partition(|&idx| settings.running_tray() && status_of(idx, &input.sessions[idx]) == Status::Working);
+    let shelf_entries = build_entries(shelf_list, &cmp_started);
     match settings.group_by.effective(input.servers.len()) {
         GroupBy::None => specs.push(Spec::sessions(
             "main",
@@ -485,7 +479,9 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         .into_iter()
         .filter_map(|item| {
             let empty = item.entries.is_empty();
-            if empty && !matches!(item.heading, Some(SectionHeading::Project { shelf: Some(_), .. })) {
+            if empty && !matches!(item.heading,
+                Some(SectionHeading::User { display: SectionDisplay::Folded | SectionDisplay::Preview | SectionDisplay::All, .. }
+                    | SectionHeading::Project { shelf: Some(_), .. })) {
                 return None;
             }
             let mut sec = finish(item, input, &requests, &status_of, &make_session_row);
@@ -506,7 +502,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             order.push(r.uid().to_owned());
         }
     }
-    let empty = base_count == 0 && input.drafts.is_empty();
+    let empty = base_count == 0 && input.drafts.is_empty() && sections.is_empty();
     let shelf_idx = (!empty).then(|| sections.iter().position(|sec| sec.kind == SectionKind::Working)).flatten();
     let (lines_inline, lines_shelf) = if empty {
         let empty_lines: Rc<[NavLine]> = Rc::from([]);
@@ -614,7 +610,7 @@ pub(super) fn try_patch_selection(
                     match r {
                         Row::Draft(d) if &*d.draft.key == key => return !sec.collapsed,
                         Row::Session(sr) if &*sr.session.key == key => {
-                            return !(sec.collapsed
+                            return !(sec.collapsed || !sec.hidden_sessions.is_empty()
                                 || sr.archived
                                 || sr.session.archived
                                 || sr.session.hidden
