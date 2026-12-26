@@ -20,6 +20,7 @@ use rustc_hash::FxHashMap;
 use super::view_model::{Row, SectionKind};
 use crate::App;
 use crate::tabs::pins::{self, PinItem, PinRef};
+use crate::tabs::sections::sessions::Dragged;
 
 const MOUSE_SLOP: f32 = 4.0;
 const TOUCH_SLOP: f32 = 8.0;
@@ -54,6 +55,9 @@ pub(crate) enum Event<'a> {
     /// The pointer, `dx`/`dy` from the press; `rows` is the section's pinned rows now, each with
     /// its top and height.
     Move { dx: f32, dy: f32, rows: &'a [(String, [f32; 2])] },
+    /// Rune owns the drag preview when a pin can leave for a section. Slots are local to the pinned rows.
+    Enter { uid: String, rows: Vec<(String, [f32; 2])> },
+    Hover { y: f32 },
     /// The pointer let go, or the gesture was taken away (`cancelled`, Escape included).
     Up { cancelled: bool },
     /// Row `uid`'s press.
@@ -109,6 +113,17 @@ impl PinDrag {
             (_, Event::Down { uid, touch }) => {
                 *self = Self::Pressed { uid: uid.to_owned(), touch };
                 Effect::None
+            }
+            (_, Event::Enter { uid, rows }) => {
+                let Some(from) = rows.iter().position(|(u, _)| *u == uid) else { return Effect::None };
+                let (uids, slots) = rows.into_iter().unzip();
+                *self = Self::Lifted { uid, uids, slots, from, to: from, dy: 0.0 };
+                Effect::Redraw
+            }
+            (Self::Lifted { uid, uids, slots, from, .. }, Event::Hover { y }) => {
+                let to = slots.iter().position(|&[top, h]| y >= top - GAP / 2.0 && y < top + h + GAP / 2.0).unwrap_or(from);
+                *self = Self::Lifted { uid, uids, slots, from, to, dy: 0.0 };
+                Effect::Redraw
             }
             (Self::Pressed { uid, touch }, Event::Move { dx, dy, rows }) => {
                 let from = rows.iter().position(|(u, _)| *u == uid);
@@ -293,14 +308,19 @@ pub(crate) fn poll(s: &mut App) -> bool {
     true
 }
 
-/// Wires vertical drag-to-reorder onto a pinned row in `pinned_area`, matching `row.rs`.
-pub(crate) fn attach_area(row_el: El, uid: String, offset: f32, lifted: bool) -> El {
+/// Rune's payload drag takes precedence over `on_drag`, so it must handle both destinations.
+pub(crate) fn attach_area(row_el: El, uid: String, offset: f32, lifted: bool, section_pin: Option<&PinRef>) -> El {
     let rect_uid = uid.clone();
+    let row_el = row_el.on_layout_tx(move |s: &mut App, rect: [f32; 4], tx: &mut Tx| {
+        tx.live_only();
+        note_rect(s, &rect_uid, rect);
+    });
+    if let Some(pin) = section_pin {
+        let item = row_el.drag_payload(Dragged::Pinned(pin.clone()))
+            .drag_threshold(if session_view::style::touch_controls() { TOUCH_SLOP } else { MOUSE_SLOP });
+        return if lifted { item.opacity(0.0) } else { item.offset(0.0, offset).offset_motion(crate::view::sidebar::row_motion::GLIDE) };
+    }
     let row_el = row_el
-        .on_layout_tx(move |s: &mut App, rect: [f32; 4], tx: &mut Tx| {
-            tx.live_only();
-            note_rect(s, &rect_uid, rect);
-        })
         .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| on_drag_in_area(s, &uid, d, tx))
         .offset(0.0, offset);
     if lifted {
@@ -308,6 +328,38 @@ pub(crate) fn attach_area(row_el: El, uid: String, offset: f32, lifted: bool) ->
     } else {
         row_el.offset_motion(crate::view::sidebar::row_motion::GLIDE)
     }
+}
+
+/// Keep the hit target stationary as siblings glide, including the gaps between them.
+pub(crate) fn area_target(rows: El) -> El {
+    rows.accepts_payload(|_: &App, payload| matches!(payload.downcast_ref::<Dragged>(), Some(Dragged::Pinned(_))))
+        .on_payload_hover(|s: &mut App, hover, tx| {
+            let Some(Dragged::Pinned(pin)) = hover.downcast_ref() else { return };
+            if let Some(point) = hover.point() {
+                hover_pin(s, pin, point);
+            } else {
+                s.kernel.slots.get_mut(&PIN_DRAG).step(Event::Up { cancelled: true });
+            }
+            tx.animated();
+        })
+        .on_payload_drop_as(|s: &mut App, drag: &Dragged, point, tx| {
+            let Dragged::Pinned(pin) = drag else { return };
+            hover_pin(s, pin, point);
+            let effect = s.kernel.slots.get_mut(&PIN_DRAG).step(Event::Up { cancelled: false });
+            apply(s, effect, tx, |s| area_rows_for(s, |r| r == pin));
+        })
+}
+
+fn hover_pin(s: &mut App, pin: &PinRef, point: rune::PointerEvent) {
+    if !matches!(s.kernel.slots.untracked(&PIN_DRAG), PinDrag::Lifted { .. }) {
+        let siblings = area_rows_for(s, |r| r == pin);
+        let mut rows = lift_rows_from(s, siblings, &pins::visible_uids(s));
+        for (_, [top, _]) in &mut rows {
+            *top -= point.window_y - point.y;
+        }
+        s.kernel.slots.get_mut(&PIN_DRAG).step(Event::Enter { uid: pin.uid(), rows });
+    }
+    s.kernel.slots.get_mut(&PIN_DRAG).step(Event::Hover { y: point.y });
 }
 
 /// A pinned row's `on_drag`.
@@ -355,6 +407,10 @@ fn handle_drag(
         }
         Phase::Up => s.kernel.slots.get_mut(&PIN_DRAG).step(Event::Up { cancelled: d.cancelled() }),
     };
+    apply(s, effect, tx, get_rows);
+}
+
+fn apply(s: &mut App, effect: Effect, tx: &mut Tx, get_rows: impl FnOnce(&App) -> Vec<(String, PinRef)>) {
     match effect {
         Effect::Redraw => tx.animated(),
         Effect::Reorder { uids } => {

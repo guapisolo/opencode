@@ -157,6 +157,7 @@ struct VerticalPinCtx<'a> {
     hover_none: bool,
     show_hints: bool,
     recent: bool,
+    section_drag: bool,
     actions: &'a [RowAction],
     menu_on: Option<&'a Target>,
     drag: &'a PinDrag,
@@ -199,6 +200,7 @@ pub(super) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[&s
         hover_none: session_view::style::hover_none(),
         show_hints,
         recent: nav.recent_list(),
+        section_drag: crate::tabs::sections::sessions::drag_enabled(s),
         actions: &nav.row_actions,
         menu_on: menus.on.as_ref(),
         drag,
@@ -232,7 +234,7 @@ pub(super) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[&s
                 PinItem::Group(g) => rows.child(vertical_group(s, p, g, nav_order, ctx)),
             };
         }
-        area = area.child(rows);
+        area = area.child(if ctx.section_drag { pin_drag::area_target(rows) } else { rows });
     }
     let has_unpinned = pins::has_unpinned_in_strip(s);
     if divider && has_unpinned {
@@ -383,7 +385,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
         });
         let item = details.lay_out(p, item, title, draft, mark, highlighted, pin_actions.as_ref());
         match drag_uid {
-            Some(uid) => pin_drag::attach_area(item, uid, drag_offset, drag_lifted),
+            Some(uid) => pin_drag::attach_area(item, uid, drag_offset, drag_lifted, ctx.section_drag.then_some(r)),
             None => item,
         }
     };
@@ -411,7 +413,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             d.shortcut,
             ctx.show_hints,
         ),
-        (d.title.as_str(), project_key, drag_offset.to_bits(), drag_lifted),
+        (d.title.as_str(), project_key, drag_offset.to_bits(), drag_lifted, ctx.section_drag),
         (&details, leads, ctx.hover_none, ctx.actions),
     )
         .hash(&mut h);
