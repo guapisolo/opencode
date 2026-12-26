@@ -277,8 +277,7 @@ fn render_session_row(
     // Read `PIN_DRAG` outside the row's `rune::memo` so the sidebar region subscribes to it; the
     // row's drag offset and lifted flag join `row_ver` so only rows whose place changes rebuild.
     let draggable = sr.pinned && sr.depth == 0 && !sr.archived;
-    let section_drag = s.settings.sidebar_sections() && !sr.pinned && !sr.archived && !info.hidden
-        && sr.depth == 0 && !crate::tabs::sections::state(s).doc.sections.is_empty();
+    let section_drag = !sr.pinned && !sr.archived && !info.hidden && sr.depth == 0 && crate::tabs::sections::sessions::drag_enabled(s);
     let (drag_offset, drag_lifted) = if draggable {
         let drag = s.kernel.slots.get(&super::pin_drag::PIN_DRAG);
         (drag.offset(sr.uid()), drag.lifted(sr.uid()))

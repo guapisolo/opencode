@@ -277,13 +277,11 @@ pub fn view(s: &App, p: &Pal) -> El {
     let auto_active = *rune::Tracked::untracked(&s.route) == Route::Automations && !s.settings_open();
     let home_active = s.home_shown();
     let search_label = s.search_label();
-    let sections = s.settings.sidebar_sections();
     let actions_ver = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
         opencode_i18n::locale().id(),
         home_active,
         auto_active,
-        sections,
         search_label,
     );
     let actions = rune::memo("nav-sessions-actions", actions_ver, || {
@@ -295,8 +293,6 @@ pub fn view(s: &App, p: &Pal) -> El {
             .w_full()
             .gap(3.0)
             .child(new_btn.on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx)))
-            .children(sections.then(|| action_btn(p, "nav-new-section", &ic::PLUS, t!("rune.sections.new"), false)
-                .on_press(|s: &mut App, tx: &mut Tx| crate::tabs::sections::sessions::create(s, None, tx))))
             .child(home.on_press(|s: &mut App, tx: &mut Tx| {
                 s.toggle_home(tx);
             }))

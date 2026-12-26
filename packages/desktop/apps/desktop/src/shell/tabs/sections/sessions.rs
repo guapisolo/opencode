@@ -6,10 +6,16 @@ use rune::Tx;
 
 use super::{Section, naming, naming_step, state, update};
 use crate::App;
+use crate::tabs::pins::PinRef;
 
 pub(crate) enum Dragged {
     Session(String),
+    Pinned(PinRef),
     Section(String),
+}
+
+pub(crate) fn drag_enabled(s: &App) -> bool {
+    s.settings.sidebar_sections() && super::in_recent(s) && !state(s).doc.sections.is_empty()
 }
 
 /// Session `uid` to the end of section `id`.
