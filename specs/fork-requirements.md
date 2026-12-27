@@ -1,0 +1,59 @@
+# OpenCode fork requirements
+
+The tip of [the fork's `dev` branch](https://github.com/guapisolo/opencode/tree/dev) determines which commits to replay. This document at that same commit defines the behavior the replay must preserve. A merged pull request can extend `dev` beyond the last named feature branch.
+
+Update the relevant requirement and its source when a feature changes. Keep existing IDs stable. Give new behavior a new `## F<number> <title>` section. Record the reason for superseding a requirement and refresh code references when implementations move. Report undocumented changes with the relevant PR, behavior and missing evidence. Never weaken a requirement to match a candidate.
+
+## How to review a replay
+
+Read the requirements from the frozen fork tip before replay. After build and verification, compare the original behavior, upstream changes and final candidate for every ID. Trace the implementation, callers and tests. An equivalent upstream implementation can satisfy a requirement. Report source evidence, runtime checks and installation status separately.
+
+| Verdict | Evidence |
+| --- | --- |
+| `PASS` | Cite the path and symbol that implement the behavior and explain how the caller reaches it. |
+| `WARN` | Identify missing evidence or a known runtime limitation. |
+| `FAIL` | Show which requirement is broken and where. |
+
+Record `regression` separately. Set it only when the frozen fork provided the behavior and the candidate lost or broke it. Cite both versions. Keep existing gaps visible with their original verdict. Stop publication on an incomplete review, an invalid result or a confirmed regression. Build, verification and privacy checks remain mandatory.
+
+## F01 Cursor integration and model discovery
+
+[PR #1](https://github.com/guapisolo/opencode/pull/1). Local OpenCode supports Cursor with a stored key or a supported environment variable. Without a key, it can use an authenticated `cursor-agent`. Remote environments must not start local processes. Load the SDK on demand. Discover models dynamically, preserve reasoning, extended-context and fast variants, and pass the user's selection to the request.
+
+Check `packages/core/src/plugin/provider.ts`, `packages/core/src/plugin/provider/cursor/{index,catalog,sdk}.ts` and `packages/core/test/plugin/provider-cursor.test.ts`. Seeing only the built-in `auto` and `composer-2.5` entries proves fallback availability. Report `WARN` if discovery stays there after connectivity returns. Only a completed model request establishes chat availability.
+
+## F02 Cursor tool continuation and usage
+
+[PR #1](https://github.com/guapisolo/opencode/pull/1). Associate synthetic attachments such as images and PDFs with their original tool calls and resume the waiting SDK request without restarting or looping. A genuine new prompt can interrupt it. Release resources when a session is deleted or the plugin unloads. Account for usage per model call without counting cumulative totals repeatedly across steps.
+
+Check attachment matching, cancellation and usage events in `packages/core/src/plugin/provider/cursor/{protocol,runtime}.ts` and the media and multi-step cases in `packages/core/test/plugin/provider-cursor.test.ts`.
+
+## F03 Independent projects under container directories
+
+[PR #2](https://github.com/guapisolo/opencode/pull/2). The optional global `project_containers` setting supports live updates, `~`, canonical paths and nested containers. Each direct child of the nearest container owns its descendants without repository markers. Nested Git and Mercurial repositories remain independent. A container root cannot be its own child, but it can be a direct child of an outer container. Preserve default behavior when unset. Parent repository discovery, external file permissions and VCS initialization must respect the child boundary.
+
+Compare sibling projects, a nested repository and an ordinary directory. Check config normalization, `packages/core/src/{project,file-access,vcs}.ts` and `packages/core/test/{project,location,file-access,vcs}.test.ts`, including the nested root in `Project.containers`.
+
+## F04 One-way project isolation
+
+[PR #3](https://github.com/guapisolo/opencode/pull/3). Public callers may search and read only public sessions. An isolated project can access public sessions and its own sessions, never those of another isolated project. Preserve this boundary across shared project IDs, subdirectories and linked worktrees. Respect `isolated_projects` and active `# NDA` markers. Ignore fenced examples, distinguish lifted restrictions from active ones and handle unreadable or malformed markers conservatively.
+
+Check `packages/core/src/project/isolation.ts`, `packages/core/src/session/search.ts`, `packages/core/src/tool/plugin/session-search.ts` and `packages/core/test/session-search-isolation.test.ts`. Apply access filtering before ranking cutoffs and pagination. Denied reads must reveal no metadata. Use synthetic fixtures only.
+
+## F05 User prompt hooks
+
+[PR #3](https://github.com/guapisolo/opencode/pull/3). Run local `hooks.user_prompt_submit` commands in the request directory. Supply `UserPromptSubmit` JSON on stdin with `cwd`, `session_id`, `prompt` and `hook_event_name`. Accept both `hookSpecificOutput.additionalContext` and top-level `additionalContext`. Preserve the context across context assembly, compaction and generation. A timeout, nonzero exit or unusable output must leave normal input usable.
+
+Check `packages/core/src/plugin/{internal,prompt-hooks}.ts`, `packages/schema/src/config/hooks.ts` and `packages/core/test/plugin/prompt-hooks.test.ts`. Use fixture commands instead of the user's configured hooks.
+
+## F06 Persistent sections in Recent
+
+[PR #4](https://github.com/guapisolo/opencode/pull/4) and [PR #5](https://github.com/guapisolo/opencode/pull/5). With `sidebarSections` enabled, Recent offers **List options → Actions → New section**. Users can name and reorder sections, move sessions and start a session inside a section. Moving out the last session keeps the empty section. Names and order survive reloads. Show each session once. Previews include up to ten root sessions and keep the selection visible. Undoing a deletion must respect later moves. Manual continues to show open tabs.
+
+Check persistence in `packages/desktop/crates/opencode-runtime/src/sections/model.rs` and navigation, menus and `tabs/sections` under `packages/desktop/apps/desktop/src/shell/`. A CLI build or an installed official Desktop bundle cannot verify custom Desktop behavior.
+
+## F07 Dragging pinned sessions into sections
+
+[PR #5](https://github.com/guapisolo/opencode/pull/5). In Recent, a pinned session can be dropped on a custom section header or body, including a collapsed header. Assign the section and remove the pin on a successful drop. Cancelling preserves the pin. Keep reordering within pins and the existing gestures in Manual and lists without custom sections.
+
+Under `packages/desktop/apps/desktop/src/shell/`, trace the drag payload, target and drop handling in `navigation/{pin_drag,row,list/section}.rs`, `tabs/sections/sessions.rs` and `view/sidebar/pinned_area/split.rs`. Report source inspection and observed interactions separately.
