@@ -52,8 +52,10 @@ Check `packages/core/src/plugin/{internal,prompt-hooks}.ts`, `packages/schema/sr
 
 Check persistence in `packages/desktop/crates/opencode-runtime/src/sections/model.rs` and navigation, menus and `tabs/sections` under `packages/desktop/apps/desktop/src/shell/`. A CLI build or an installed official Desktop bundle cannot verify custom Desktop behavior.
 
-## F07 Dragging pinned sessions into sections
+## F07 Dragging pinned sessions out of Pinned
 
-[PR #5](https://github.com/guapisolo/opencode/pull/5). In Recent, a pinned session can be dropped on a custom section header or body, including a collapsed header. Assign the section and remove the pin on a successful drop. Cancelling preserves the pin. Keep reordering within pins and the existing gestures in Manual and lists without custom sections.
+[PR #5](https://github.com/guapisolo/opencode/pull/5) added drops onto custom sections in Recent. Dropping on a section header or body, including a collapsed header, assigns the section and removes the pin.
+
+Dropping on the automatic list removes the pin and any previous section membership. Let the current grouping and sort determine where the session appears. This replaces reorder-only dragging in Recent without custom sections so users can drag a pin back without creating a section first. Preserve reordering within Pinned and the existing gestures in Manual. Cancelling or releasing outside a valid target preserves the pin and its membership.
 
 Under `packages/desktop/apps/desktop/src/shell/`, trace the drag payload, target and drop handling in `navigation/{pin_drag,row,list/section}.rs`, `tabs/sections/sessions.rs` and `view/sidebar/pinned_area/split.rs`. Report source inspection and observed interactions separately.
