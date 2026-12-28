@@ -23,8 +23,6 @@ use crate::view::sidebar::row_motion::GLIDE;
 
 const MOUSE_SLOP: f32 = 4.0;
 const TOUCH_SLOP: f32 = 8.0;
-/// The space above each section's block (`list.rs` `above`).
-const GAP: f32 = crate::view::sidebar::section_head::GROUP_GAP;
 
 pub(crate) static GROUP_DRAG: Slot<GroupDrag> = Slot::new();
 pub(crate) static GROUP_LIVE: Slot<GroupLive> = Slot::new();
@@ -99,11 +97,12 @@ impl GroupDrag {
             return *dy;
         }
         let Some(i) = ids.iter().position(|g| g == id) else { return 0.0 };
-        let step = slots[*from][1] + GAP;
+        // The adjacent edges include the gap measured when the drag began.
         if *from < i && i <= *to {
-            -step
+            slots[*from][0] - slots[*from + 1][0]
         } else if *to <= i && i < *from {
-            step
+            let bottom = |i: usize| slots[i][0] + slots[i][1];
+            bottom(*from) - bottom(*from - 1)
         } else {
             0.0
         }

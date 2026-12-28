@@ -222,11 +222,11 @@ fn section_card(
                 with_prefixed_key("row-", tab.uid_str(), |k| el().key(k))
                     .w_full()
                     .h(style.slot_h(tab.uid_str(), grouped))
-                    .py(super::REACH)
+                    .py(style.spacing.reach())
                     .child(super::row::preview_tab(s, p, tab, nav_order, show_hints, false, None, grouped)),
             )
         });
-        block = block.child(super::rows_column(super::REACH, grouped.then_some(p.border_muted)).key("rows").children(rows));
+        block = block.child(super::rows_column(style.spacing.reach(), grouped.then_some(p.border_muted)).key("rows").children(rows));
     }
     if lifted {
         block = block.elevate(p.floating);

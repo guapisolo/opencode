@@ -1,4 +1,4 @@
-//! Settled styling for side tab sections (#2707): 18 pt spacing between sections, faint neutral
+//! Settled styling for side tab sections (#2707): shared sidebar spacing, faint neutral
 //! wash and strong hairline ring on picked tab pills, and fixture scenes for adjacent sections and
 //! multi-picked tabs.
 
@@ -6,12 +6,11 @@ use super::*;
 use crate::shell::navigation::row::{Design, Shown};
 use crate::tabs::sections::model::{Lines, SectionStyle};
 
-/// Settled section style: 18 pt clear spacing around quiet section headers, and rows one or two lines
-/// tall as Show on row asks (Recent's designs, `navigation/row/design.rs`).
+/// Show on row determines whether a session needs a second line, as in Recent.
 pub(crate) fn section_style(s: &App) -> SectionStyle {
     let shown = shown(s);
     let lines = |under_project| if Design::of(shown, under_project, false).two_line() { Lines::Two } else { Lines::One };
-    SectionStyle { loose: lines(false), grouped: lines(true) }
+    SectionStyle { spacing: s.settings.new_navigation.spacing, loose: lines(false), grouped: lines(true) }
 }
 
 /// What the Show on row menu turns on, Server only while more than one server is connected.
@@ -82,20 +81,19 @@ pub(super) fn tab_body(
 }
 
 /// Places a row's [`tab_body`] inside its keyed, transition- and `matched`-wired slot, leaving
-/// `REACH` padding and any outer `marked_slot` muted-bell indicator outside the body wrapper.
+/// padding and any outer `marked_slot` muted-bell indicator outside the body wrapper.
 pub(super) fn tab_slot(
     slot_key: &str,
     uid: &str,
     row_h: f32,
     place: Place,
-    reduced_motion: bool,
-    virtual_band: bool,
+    ctx: super::row::RowCtx<'_>,
     body: El,
 ) -> El {
     let slot = super::apply_row_transition(
-        el().key(slot_key).w_full().h(row_h + super::REACH * 2.0).py(super::REACH).motion(super::GLIDE),
-        reduced_motion,
-        virtual_band,
+        el().key(slot_key).w_full().h(row_h + ctx.spacing.row_gap()).py(ctx.spacing.reach()).motion(super::GLIDE),
+        ctx.reduced_motion,
+        ctx.virtual_band,
     );
     // A layout switch flies a tab between the titlebar's strip and the sidebar. A tab that just
     // moved within the list (into or out of a section) has no partner to fly from: it fades out

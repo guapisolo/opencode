@@ -61,3 +61,9 @@ Check persistence in `packages/desktop/crates/opencode-runtime/src/sections/mode
 Dropping on the automatic list removes the pin and any previous section membership. Let the current grouping and sort determine where the session appears. This replaces reorder-only dragging in Recent without custom sections so users can drag a pin back without creating a section first. Preserve reordering within Pinned and the existing gestures in Manual. Cancelling or releasing outside a valid target preserves the pin and its membership.
 
 Under `packages/desktop/apps/desktop/src/shell/`, trace the drag payload, target and drop handling in `navigation/{pin_drag,row,list/section}.rs`, `tabs/sections/sessions.rs` and `view/sidebar/pinned_area/split.rs`. Report source inspection and observed interactions separately.
+
+## F08 Sidebar spacing
+
+In **Settings → Preferences**, users can set **Sidebar section spacing** (0–32 pt, default 18) and **Sidebar session spacing** (0–12 pt, default 3) independently in whole points. Both settings persist across launches and apply to Recent and Manual, including vertical pins. The session gap also separates a header from its first row. Changing either gap must keep scrolling, drag previews and drop targets aligned with the visible rows.
+
+Under `packages/desktop/`, check `features/settings/src/{new_navigation,pages/sidebar_nav}.rs` for `settings.v3` navigation keys `sectionGap` and `rowGap`, `crates/opencode-runtime/src/sections/{model,drag}.rs` for shared geometry, and `apps/desktop/src/shell/{navigation,view/sidebar}` for rendering. Compare defaults, zero gaps and a section gap smaller than the session gap in both sorts.

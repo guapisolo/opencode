@@ -15,7 +15,7 @@ use opencode_ui::palette::{Elevate, Pal};
 use rune::{Color, El, Key, KeyEvent, Mods, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::row::{Design, LINE_GAP, ROW_GAP, Shown, TWO_LINE_H, render_row, render_section_rows};
+use super::row::{Design, LINE_GAP, Shown, TWO_LINE_H, render_row, render_section_rows};
 use super::view_model::{HiddenMark, ListView, NavLine, Row, Section, SectionHeading, SectionKind};
 use super::DeferredFocus;
 use crate::view::{UI, UI_MED, UI_SMALL};
@@ -269,6 +269,7 @@ pub fn view(s: &App, p: &Pal) -> El {
     let _ = &*s.appearance_state.icons;
     let (input, list_view) = super::cached_view(s);
     let settings = &s.settings.new_navigation;
+    let spacing = settings.spacing;
     let shown = Shown::of(settings, input.servers.len());
 
     // Read `auto_active` untracked (covered by `sidebar::region_inputs` and `NavCacheStamp.route`);
@@ -322,7 +323,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         // are spacers of their estimated height. First/last sections plus any selected, active-menu,
         // renaming, dragged, or deferred-focus entry stay mounted.
         let band = (lines.len() > rune_kit::shell::BAND_PAST)
-            .then(|| crate::view::sidebar::sections::scroll_band(SCROLL_KEY, "nav-sessions-body"));
+            .then(|| crate::view::sidebar::sections::scroll_band(SCROLL_KEY, "nav-sessions-body", spacing, None));
         let virtual_band = band.is_some();
         group_drag::set_banded(s, virtual_band);
         // Pins are side tabs' pinned area, the same in both sorts. Pass only the first 9
@@ -357,7 +358,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         } else {
             0.0_f32
         } + if fallback_header.is_some() {
-            section_head::H + section_head::LIST_HEADER_GAP
+            section_head::H + spacing.row_gap()
         } else {
             0.0
         };
@@ -407,7 +408,7 @@ pub fn view(s: &App, p: &Pal) -> El {
             let after_projects_hdr = first_proj_hdr == Some(i);
             if after_projects_hdr {
                 blocks = flush_blocks(blocks, &mut block_gap_run);
-                let above_proj = if first_block { 0.0 } else { section_head::GROUP_GAP };
+                let above_proj = if first_block { 0.0 } else { spacing.section_gap() };
                 first_block = false;
                 y += above_proj + section_head::H;
                 let proj_sessions: usize = list_view
@@ -458,11 +459,11 @@ pub fn view(s: &App, p: &Pal) -> El {
             }
             let is_first = first_block || after_projects_hdr;
             let above = if after_projects_hdr {
-                ROW_GAP
+                spacing.row_gap()
             } else if first_block {
                 0.0
             } else {
-                section_head::GROUP_GAP
+                spacing.section_gap()
             };
             first_block = false;
             let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
@@ -489,9 +490,9 @@ pub fn view(s: &App, p: &Pal) -> El {
                         }
                         NavLine::Row { row, .. } => {
                             let r = &section.rows[row as usize];
-                            let gap = row_gap(scan_first_row, has_header, under_project);
+                            let gap = row_gap(scan_first_row, has_header, spacing.row_gap());
                             scan_first_row = false;
-                            sec_h += gap + row_height(r, design);
+                            sec_h += gap + row_height(r, design, spacing.row_gap());
                             if keep_row(r, selected_key == Some(r.selection_key())) {
                                 keep_section = true;
                                 break;
@@ -535,9 +536,9 @@ pub fn view(s: &App, p: &Pal) -> El {
                             Row::Draft(_) => None,
                         });
                         let r = &section.rows[row_idx];
-                        let gap = row_gap(first_row, header.is_some(), under_project);
+                        let gap = row_gap(first_row, header.is_some(), spacing.row_gap());
                         first_row = false;
-                        let h = row_height(r, design);
+                        let h = row_height(r, design, spacing.row_gap());
                         let selected = selected_key == Some(r.selection_key());
                         let row_y = y;
                         y += gap + h;
@@ -655,21 +656,15 @@ fn section_header_height(section: &Section) -> f32 {
 }
 
 #[inline]
-fn row_gap(first_row: bool, has_header: bool, under_project: bool) -> f32 {
-    if first_row && !has_header {
-        0.0
-    } else if first_row && under_project {
-        section_head::GROUP_BODY_GAP
-    } else {
-        ROW_GAP
-    }
+fn row_gap(first_row: bool, has_header: bool, gap: f32) -> f32 {
+    if first_row && !has_header { 0.0 } else { gap }
 }
 
 /// Matches `render_row`'s vertical height: `Design::height()` (or `TWO_LINE_H` /
 /// `TWO_LINE_H + LINE_GAP + 16.0` when `sr.hidden_until_reply` adds a 16 pt `SUB_META` line),
-/// plus `ROW_GAP + 28.0` for each `sr.more` subagent-toggle button.
+/// plus a gap and a 28 pt row for each `sr.more` subagent-toggle button.
 #[inline]
-fn row_height(r: &Row, design: Design) -> f32 {
+fn row_height(r: &Row, design: Design, gap: f32) -> f32 {
     match r {
         Row::Draft(_) => 28.0,
         Row::Session(sr) => {
@@ -678,7 +673,7 @@ fn row_height(r: &Row, design: Design) -> f32 {
             } else {
                 design.height()
             };
-            base + sr.more.len() as f32 * (ROW_GAP + 28.0)
+            base + sr.more.len() as f32 * (gap + 28.0)
         }
     }
 }
@@ -703,7 +698,7 @@ fn group_spans(s: &App, id: &str) -> Vec<(String, [f32; 2])> {
             i = sec_end;
             continue;
         }
-        let above = if first_block { 0.0 } else { section_head::GROUP_GAP };
+        let above = if first_block { 0.0 } else { settings.spacing.section_gap() };
         first_block = false;
         let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
         let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
@@ -720,7 +715,8 @@ fn group_spans(s: &App, id: &str) -> Vec<(String, [f32; 2])> {
                     sec_h += header_h;
                 }
                 NavLine::Row { row, .. } => {
-                    sec_h += row_gap(first_row, has_header, under_project) + row_height(&section.rows[row as usize], design);
+                    let gap = settings.spacing.row_gap();
+                    sec_h += row_gap(first_row, has_header, gap) + row_height(&section.rows[row as usize], design, gap);
                     first_row = false;
                 }
             }
