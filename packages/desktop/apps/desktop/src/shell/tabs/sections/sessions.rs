@@ -11,7 +11,6 @@ use crate::tabs::pins::PinRef;
 pub(crate) enum Dragged {
     Session(String),
     Pinned(PinRef),
-    Section(String),
 }
 
 pub(crate) fn drag_enabled(s: &App) -> bool {
@@ -82,7 +81,13 @@ pub(crate) fn reorder(s: &mut App, id: &str, to: usize) {
     });
 }
 
+const PREFIX: &str = "section:";
+
 /// Section `id`'s own id among the Recent sidebar's sections.
 pub fn list_id(id: &str) -> String {
-    format!("section:{id}")
+    format!("{PREFIX}{id}")
+}
+
+pub(crate) fn from_list_id(id: &str) -> Option<&str> {
+    id.strip_prefix(PREFIX)
 }

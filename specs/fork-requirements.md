@@ -50,7 +50,9 @@ Check `packages/core/src/plugin/{internal,prompt-hooks}.ts`, `packages/schema/sr
 
 [PR #4](https://github.com/guapisolo/opencode/pull/4) and [PR #5](https://github.com/guapisolo/opencode/pull/5). With `sidebarSections` enabled, Recent offers **List options → Actions → New section**. Users can name and reorder sections, move sessions and start a session inside a section. Moving out the last session keeps the empty section. Names and order survive reloads. Show each session once. Previews include up to ten root sessions and keep the selection visible. Undoing a deletion must respect later moves. Manual continues to show open tabs.
 
-Check persistence in `packages/desktop/crates/opencode-runtime/src/sections/model.rs` and navigation, menus and `tabs/sections` under `packages/desktop/apps/desktop/src/shell/`. A CLI build or an installed official Desktop bundle cannot verify custom Desktop behavior.
+Dragging a custom section header moves the whole visible block. Its peers make room during the drag so the landing position is visible before release. Save that order on release; cancelling restores the previous order. Section moves leave project group order, session membership and folds intact.
+
+Check persistence in `packages/desktop/crates/opencode-runtime/src/sections/model.rs` and navigation, menus and `tabs/sections` under `packages/desktop/apps/desktop/src/shell/`. Compare the preview in `navigation/list/group_drag.rs` with the order saved by `tabs/sections/sessions.rs`. A CLI build or an installed official Desktop bundle cannot verify custom Desktop behavior.
 
 ## F07 Dragging pinned sessions out of Pinned
 
