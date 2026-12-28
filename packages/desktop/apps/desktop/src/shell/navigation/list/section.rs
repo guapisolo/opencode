@@ -21,7 +21,8 @@ pub(super) fn drop_target(s: &App, p: &Pal, block: El, key: &str, id: Option<&st
     use crate::tabs::sections::{self, sessions::{self, Dragged}};
     use rune::PayloadHoverPhase;
 
-    if !sessions::drag_enabled(s) { return block; }
+    // The automatic list always accepts pins in Recent, even without custom sections.
+    if id.is_some() && !sessions::drag_enabled(s) { return block; }
     let block = if s.kernel.slots.get(&super::DROP_TARGET).as_deref() == Some(key) {
         block.fill(p.accent.alpha(0.12)).box_shadow(Pal::ring_in(p.accent.alpha(0.32)))
     } else {
@@ -34,7 +35,7 @@ pub(super) fn drop_target(s: &App, p: &Pal, block: El, key: &str, id: Option<&st
         let doc = &sections::state(s).doc;
         match payload.downcast_ref::<Dragged>() {
             Some(Dragged::Session(uid)) => doc.section_of(uid).map(|sec| sec.id.as_str()) != target.as_deref(),
-            Some(Dragged::Pinned(_)) => target.as_deref().is_some_and(|id| doc.get(id).is_some()),
+            Some(Dragged::Pinned(_)) => target.as_deref().is_none_or(|id| doc.get(id).is_some()),
             Some(Dragged::Section(id)) => target.as_deref().is_some_and(|to| to != id),
             None => false,
         }
@@ -50,9 +51,12 @@ pub(super) fn drop_target(s: &App, p: &Pal, block: El, key: &str, id: Option<&st
         match (drag, dest.as_deref()) {
             (Dragged::Session(uid), Some(id)) => sessions::add(s, uid, id),
             (Dragged::Session(uid), None) => sessions::remove(s, uid),
-            (Dragged::Pinned(pin), Some(id)) => {
-                // Pinning preserves membership, so dropping back into the same section still unpins.
-                sessions::add(s, &pin.uid(), id);
+            (Dragged::Pinned(pin), target) => {
+                // Pinning preserves membership. A drop on the automatic list must clear it.
+                match target {
+                    Some(id) => sessions::add(s, &pin.uid(), id),
+                    None => sessions::remove(s, &pin.uid()),
+                }
                 crate::tabs::pins::update(s, |doc| doc.unpin(pin));
             }
             (Dragged::Section(id), Some(target)) => {
@@ -60,7 +64,7 @@ pub(super) fn drop_target(s: &App, p: &Pal, block: El, key: &str, id: Option<&st
                     sessions::reorder(s, id, to);
                 }
             }
-            (Dragged::Section(_) | Dragged::Pinned(_), None) => {}
+            (Dragged::Section(_), None) => {}
         }
     })
 }
