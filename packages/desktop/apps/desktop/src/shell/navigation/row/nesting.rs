@@ -64,11 +64,11 @@ pub(super) fn stem(p: &Pal, nesting: Nesting, depth: usize, top: f32) -> El {
 
 /// Virtual rows paint their own segment, including the gap above them. Carry outer
 /// rails through deeper branches and stop each one at its last descendant.
-pub(super) fn guides(p: &Pal, nesting: Nesting, depth: usize, next_depth: usize, trim: f32) -> impl Iterator<Item = El> + '_ {
+pub(super) fn guides(p: &Pal, nesting: Nesting, depth: usize, next_depth: usize, trim: f32, gap: f32) -> impl Iterator<Item = El> + '_ {
     (0..depth).map(move |parent| {
         let bottom = if parent < next_depth { 0.0 } else { trim };
         with_u64_key("guide-", parent as u64, |k| {
-            rail(p, nesting, parent, -super::ROW_GAP, bottom).key(k)
+            rail(p, nesting, parent, -gap, bottom).key(k)
         })
     })
 }

@@ -9,16 +9,8 @@ use super::*;
 pub(crate) const LABEL: TextStyle = UI;
 pub(crate) const H: f32 = 28.0;
 pub(crate) const RADIUS: f32 = 6.0;
-/// Whitespace separating global nav actions from `Sessions` (wider than `GROUP_GAP`).
+/// Whitespace separating global nav actions from `Sessions`.
 pub(crate) const NAV_GAP: f32 = 20.0;
-/// Space below `list_header` (`Sessions` / `Projects`), matching `ROW_GAP` and Recent's
-/// `Projects` header gap so Manual and Recent lay out identically.
-pub(crate) const LIST_HEADER_GAP: f32 = 3.0;
-/// Space above every section after the first (matching `opencode_runtime::sections::model::SECTION_GAP`).
-pub(crate) const GROUP_GAP: f32 = 18.0;
-/// Gap between a project header and its first session (matches `ROW_GAP` so toggling grouping
-/// keeps row spacing steady).
-pub(crate) const GROUP_BODY_GAP: f32 = 3.0;
 /// The label's start, on the rows' own.
 pub(crate) const PAD_START: f32 = 8.0;
 /// Indent for rows nested under a leading-icon group header (project/server): aligns row text
@@ -140,7 +132,7 @@ pub(crate) fn list_header(s: &App, p: &Pal) -> El {
         .key("list-header")
         .w_full()
         .h(H)
-        .mb(LIST_HEADER_GAP)
+        .mb(nav.spacing.row_gap())
         .pl(PAD_START)
         .pr(2.0)
         .center_y()

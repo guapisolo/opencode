@@ -433,6 +433,8 @@
   "rune.navigation.sort.manual": "Manual",
   "rune.navigation.sort.recent": "Recent",
   "rune.navigation.sort.title": "Sort",
+  "rune.navigation.spacing.row": "Sidebar session spacing",
+  "rune.navigation.spacing.section": "Sidebar section spacing",
   "rune.navigation.view.actions": "Actions",
   "rune.navigation.view.row": "Show",
   "rune.notice.backgroundShell": "Background shell",

@@ -20,7 +20,7 @@ use std::rc::Rc;
 use rustc_hash::FxHashMap;
 
 use super::model::{
-    self, BlockPos, Drop, HEAD_H, Item, Layout, REACH, RowPos, SECTION_GAP, SectionStyle,
+    self, BlockPos, Drop, HEAD_H, Item, Layout, RowPos, SectionStyle,
 };
 use super::reach::{EVERYWHERE, Reach, fits_group, section_reach, section_slots, tab_reach};
 
@@ -349,16 +349,17 @@ fn update_tab_drag(spec: TabDragSpec, raw_dy: f32, viewport: Option<[f32; 2]>, r
             let mut end_items = items.clone();
             model::land(&mut end_items, &uids, &Drop::End);
             let row_h = r.pill[1] - r.pill[0];
-            let end_pill_top = model::measure(&end_items, end).tab(&lead).map_or(before.total_h - REACH - row_h, |er| er.pill[0]);
-            let first_top = reach[0].max(REACH);
-            let last_top = end_pill_top.max(before.total_h - REACH - row_h).min(reach[1] - row_h).max(first_top);
+            let bottom = before.total_h - end.spacing.reach() - row_h;
+            let end_pill_top = model::measure(&end_items, end).tab(&lead).map_or(bottom, |er| er.pill[0]);
+            let first_top = reach[0].max(end.spacing.reach());
+            let last_top = end_pill_top.max(bottom).min(reach[1] - row_h).max(first_top);
             let (dy, hit_dy) = clamp_drag_dy(r.pill[0], raw_dy, first_top, last_top, viewport, |_, _| row_h, reduced_motion);
             (dy, hit_dy, (r.pill[0] + r.pill[1]) * 0.5)
         }
         None => (raw_dy, raw_dy, grab_y),
     };
     // Measure from the carried pill's vertical centre with a gentle leading-edge advance so a
-    // 1-slot drag (`±31 pt`) swaps cleanly regardless of where inside the 28 pt row the press landed.
+    // one-slot drag swaps cleanly regardless of where inside the row the press landed.
     let pointer_y = (base_y + hit_dy + hit_dy.clamp(-8.0, 8.0)).clamp(reach[0], reach[1]);
     let next_raw = zone_at(&before, end, &uids, pointer_y);
     let raw_zone = match prev_raw {
@@ -389,7 +390,7 @@ fn update_section_drag(spec: SectionDragSpec, raw_dy: f32, viewport: Option<[f32
         model::place_section(&mut moved, &id, slot);
         model::measure(&moved, end).visual_block_span(&id, end).map(|s| s[0])
     };
-    let first_top = top_at(lo).unwrap_or(REACH);
+    let first_top = top_at(lo).unwrap_or(end.spacing.reach());
     let last_top = top_at(hi).unwrap_or(before.total_h - sec_h).max(first_top);
     let (dy, hit_dy) = clamp_drag_dy(own[0], raw_dy, first_top, last_top, viewport, |vt, vb| sec_h.min((vb - vt - HEAD_H).max(HEAD_H)), reduced_motion);
     let slot = |dy: f32| section_slot(&before, end, from, own, dy).clamp(lo, hi.max(lo));
@@ -431,12 +432,12 @@ fn row_drop(r: &RowPos, y: f32) -> Drop {
     if y < (r.pill[0] + r.pill[1]) * 0.5 { Drop::Before(r.uid.clone()) } else { Drop::After(r.uid.clone()) }
 }
 
-fn section_end(bot: f32, next: Option<&BlockPos>, style: SectionStyle, gap_scale: f32, tail_pad: f32) -> f32 {
+fn section_end(bot: f32, next: Option<&BlockPos>, style: SectionStyle, gap_limit: f32, tail_pad: f32) -> f32 {
     match next {
         Some(BlockPos::Tab(nr)) => (bot + nr.pill[0]) * 0.5,
         Some(next_block @ BlockPos::Section { .. }) => {
             let gap = next_block.visual_span(style)[0] - bot;
-            bot + (gap / SECTION_GAP) * gap_scale
+            bot + gap_limit.min(gap * 0.5)
         }
         None => bot + tail_pad,
     }
@@ -452,7 +453,7 @@ fn zone_at(layout: &Layout, style: SectionStyle, carried: &[String], y: f32) -> 
             BlockPos::Tab(r) => {
                 let end = match next {
                     Some(BlockPos::Tab(nr)) => (r.pill[1] + nr.pill[0]) * 0.5,
-                    Some(next_block @ BlockPos::Section { .. }) => next_block.visual_span(style)[0] - 4.5,
+                    Some(next_block @ BlockPos::Section { .. }) => next_block.visual_span(style)[0] - 4.5_f32.min(style.spacing.section_gap() * 0.5),
                     None => f32::INFINITY,
                 };
                 if y < end { return Some(row_drop(r, y)); }
@@ -525,7 +526,7 @@ fn tab_shifts(before: &Layout, after: &Layout, carried: &[String], drop: &Drop) 
         }
     }
     if matches!(drop, Drop::End) && !any_moved && let Some(first) = carried.first() && let Some(ar) = after.tab(first) {
-        out.end_line = Some(ar.pill[0] - REACH);
+        out.end_line = Some(ar.slot_top);
     }
     out
 }
@@ -583,9 +584,10 @@ pub fn incoming_state(
         DragState::Incoming { raw_zone, .. } => raw_zone.clone(),
         _ => return None,
     };
+    let first_line = end.spacing.reach() + 1.0;
     if items.is_empty() {
-        let shifts = Shifts { end_line: Some(REACH + 1.0), ..Shifts::default() };
-        let next = DragState::Incoming { raw_zone: None, drop: Some(Drop::End), shifts, indicator_y: Some(REACH + 1.0) };
+        let shifts = Shifts { end_line: Some(first_line), ..Shifts::default() };
+        let next = DragState::Incoming { raw_zone: None, drop: Some(Drop::End), shifts, indicator_y: Some(first_line) };
         return (next != *prev).then_some(next);
     }
     let before = model::measure(items, end);
@@ -601,21 +603,21 @@ pub fn incoming_state(
     let mut after_items = items.to_vec();
     model::land(&mut after_items, &carried, &candidate);
     model::regroup(&mut after_items, grouping);
-    let max_y = (before.total_h + 8.0).max(REACH + 1.0);
+    let max_y = (before.total_h + 8.0).max(first_line);
     let (shifts, indicator_y) = if after_items.as_slice() != items {
         let after = model::measure(&after_items, end);
         let mut shifts = tab_shifts(&before, &after, &carried, &candidate);
         if let Some(ey) = &mut shifts.end_line { *ey = ey.min(max_y); }
         if shifts.end_line.is_none() && shifts.tabs.is_empty() && shifts.heads.is_empty() && !matches!(candidate, Drop::Into { .. }) {
-            shifts.end_line = Some(after.tab(INCOMING_UID).map_or(max_y, |ar| (ar.pill[0] - REACH).min(max_y)));
+            shifts.end_line = Some(after.tab(INCOMING_UID).map_or(max_y, |ar| ar.slot_top.min(max_y)));
         }
-        let iy = shifts.end_line.or_else(|| after.tab(INCOMING_UID).map(|ar| ar.pill[0] - REACH)).or_else(|| match &candidate {
+        let iy = shifts.end_line.or_else(|| after.tab(INCOMING_UID).map(|ar| ar.slot_top)).or_else(|| match &candidate {
             Drop::Into { id, .. } => before.head_top(id).map(|y| y + HEAD_H * 0.5),
             _ => after.head_top(grouping.group_of(INCOMING_UID)),
         });
         (shifts, iy)
     } else {
-        let ey = before.total_h.max(REACH + 1.0);
+        let ey = before.total_h.max(first_line);
         (Shifts { end_line: Some(ey), ..Shifts::default() }, Some(ey))
     };
     let next = DragState::Incoming { raw_zone, drop: Some(candidate), shifts, indicator_y };

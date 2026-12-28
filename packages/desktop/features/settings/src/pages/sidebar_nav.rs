@@ -1,17 +1,16 @@
-//! Settings > Preferences > Navigation: Tabs or Sidebar; the sidebar's own List options menu holds
-//! the rest, its Sort included (`packages/app/src/shell/navigation/settings-page.tsx`,
-//! `opencode#67793`, `opencode#67795`).
+//! Settings > Preferences > Navigation: Tabs or Sidebar and spacing shared by both sidebar sorts.
 
 use opencode_i18n::t;
+use opencode_runtime::sections::model::SidebarSpacing;
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::PopupHost;
 use rune::{El, Tx};
 
 use crate::host::SettingsHost;
 use crate::mode_card::{Sketch, card, group};
-use crate::new_navigation::{NavMode, SidebarSort};
+use crate::new_navigation::{MAX_ROW_GAP, MAX_SECTION_GAP, NavMode, SidebarSort};
 use crate::preferences::PreferenceRow;
-use crate::{change_settings, setting_at};
+use crate::{change_settings, setting, setting_at};
 
 fn pick_mode(host: &mut dyn SettingsHost, mode: NavMode, tx: &mut Tx) {
     change_settings(host, |x| x.new_navigation.mode = mode);
@@ -37,7 +36,7 @@ pub(crate) fn rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec
             )
         },
     );
-    vec![(
+    let mut rows = vec![(
         "settings-navigation-mode",
         setting_at(
             p,
@@ -47,5 +46,21 @@ pub(crate) fn rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec
             cards,
             false,
         ),
-    )]
+    )];
+    let defaults = SidebarSpacing::default();
+    let mut gap_row = |key: &'static str, title: &str, current: u8, default: u8, max: u8, set: fn(&mut SidebarSpacing, u8)| {
+        let options = (0..=max).map(|n| {
+            let label = if n == default { format!("{n} pt ({})", t!("common.default")) } else { format!("{n} pt") };
+            (n.to_string(), label)
+        }).collect();
+        let control = super::select_cb(s, p, key, title, options, &current.to_string(), move |host, id, _| {
+            if let Ok(value) = id.parse() {
+                change_settings(host, |x| set(&mut x.new_navigation.spacing, value));
+            }
+        });
+        rows.push((key, setting(p, key, title, "", control)));
+    };
+    gap_row("sidebar-section-gap", t!("rune.navigation.spacing.section"), nav.spacing.section, defaults.section, MAX_SECTION_GAP, |g, n| g.section = n);
+    gap_row("sidebar-row-gap", t!("rune.navigation.spacing.row"), nav.spacing.row, defaults.row, MAX_ROW_GAP, |g, n| g.row = n);
+    rows
 }

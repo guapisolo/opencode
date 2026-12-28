@@ -34,21 +34,37 @@ impl<'a> StrSeen<'a> {
     }
 }
 
-/// Shared vertical geometry of the sections list (matching `TabStrip`'s 28 pt rows and 3 pt gap).
+/// Shared vertical geometry of the sections list.
 pub const ROW_H: f32 = 28.0;
-pub const REACH: f32 = 1.5;
-pub const SLOT_H: f32 = ROW_H + REACH * 2.0;
 /// A header's height: matches `view::sidebar::section_head::H` (asserted in `opencode-desktop`).
 pub const HEAD_H: f32 = 28.0;
 /// Two-line session row pill height: matches `shell::navigation::row::TWO_LINE_H` (asserted in `opencode-desktop`).
 pub const TWO_LINE_H: f32 = 47.0;
-pub const SECTION_GAP: f32 = 18.0;
 
-/// Settled section framing, shared by the view, overlay drag preview, and hit-testing
-/// (`measure`): 18 pt clear spacing around section headers, nothing drawn, and how many
-/// lines a session's row takes (Show on row adds a second; drafts keep one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SidebarSpacing {
+    pub section: u8,
+    pub row: u8,
+}
+
+impl Default for SidebarSpacing {
+    fn default() -> Self {
+        Self { section: 18, row: 3 }
+    }
+}
+
+impl SidebarSpacing {
+    pub fn section_gap(self) -> f32 { f32::from(self.section) }
+    pub fn row_gap(self) -> f32 { f32::from(self.row) }
+
+    /// Each row's slot owns half of the space to its neighbour on either side.
+    pub fn reach(self) -> f32 { self.row_gap() * 0.5 }
+}
+
+/// Shared by the view, overlay drag preview and hit-testing (`measure`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SectionStyle {
+    pub spacing: SidebarSpacing,
     /// Rows outside a project's group.
     pub loose: Lines,
     /// Rows under a project's group, which leave the project off.
@@ -72,26 +88,26 @@ impl SectionStyle {
         }
     }
 
-    /// The slot height (pill plus `REACH` above and below) of tab `uid`'s row.
+    /// The slot height of tab `uid`'s row, including its share of both gaps.
     pub fn slot_h(self, uid: &str, grouped: bool) -> f32 {
-        self.row_h(uid, grouped) + REACH * 2.0
+        self.row_h(uid, grouped) + self.spacing.row_gap()
     }
 
     /// Top margin above a section block, given how far the preceding entry's box extended past
     /// its last visual ground (`below`).
     pub fn above(self, below: Option<f32>) -> f32 {
-        below.map_or(REACH, |b| SECTION_GAP - b)
+        below.map_or(self.spacing.reach(), |b| self.spacing.section_gap() - b)
     }
 
     /// Distance from the section's last visual ground to `block[1]`.
     pub fn trail(self, collapsed: bool) -> f32 {
-        if collapsed { 0.0 } else { REACH }
+        if collapsed { 0.0 } else { self.spacing.reach() }
     }
 
     /// Bottom margin after a section's block, whose box extends `trail` past its last visual
     /// ground, before loose tabs (`next_tab`) or the next section.
     pub fn after(self, next_tab: bool, trail: f32) -> f32 {
-        if next_tab { SECTION_GAP - trail - REACH } else { 0.0 }
+        if next_tab { self.spacing.section_gap() - trail - self.spacing.reach() } else { 0.0 }
     }
 }
 
@@ -534,7 +550,7 @@ impl BlockPos {
         }
     }
 
-    /// Visual bounds `[top, bottom]` (excluding non-collapsed row trailing `REACH`).
+    /// Visual bounds `[top, bottom]` excluding the last row's trailing padding.
     pub fn visual_span(&self, style: SectionStyle) -> [f32; 2] {
         match self {
             BlockPos::Tab(r) => r.pill,
@@ -586,15 +602,16 @@ impl Layout {
 /// Exact positions of `items` inside `sidebar-sections-items`, matching `view/sidebar/sections`.
 pub fn measure(items: &[Item], style: SectionStyle) -> Layout {
     let mut blocks = Vec::with_capacity(items.len());
+    let reach = style.spacing.reach();
     let mut y = 0.0;
     let mut below: Option<f32> = None;
     for (n, it) in items.iter().enumerate() {
         match it {
             Item::Tab(uid) => {
                 let slot_top = y;
-                let pill = [y + REACH, y + REACH + style.row_h(uid, false)];
-                y = pill[1] + REACH;
-                below = Some(REACH);
+                let pill = [y + reach, y + reach + style.row_h(uid, false)];
+                y = pill[1] + reach;
+                below = Some(reach);
                 blocks.push(BlockPos::Tab(RowPos { uid: uid.clone(), slot_top, pill, grouped: false }));
             }
             Item::Section(sec) => {
@@ -604,12 +621,12 @@ pub fn measure(items: &[Item], style: SectionStyle) -> Layout {
                 y += HEAD_H;
                 let mut rows = Vec::new();
                 if !sec.collapsed {
-                    y += REACH;
+                    y += reach;
                     let grouped = is_group(&sec.id);
                     for m in &sec.members {
                         let slot_top = y;
-                        let pill = [y + REACH, y + REACH + style.row_h(m, grouped)];
-                        y = pill[1] + REACH;
+                        let pill = [y + reach, y + reach + style.row_h(m, grouped)];
+                        y = pill[1] + reach;
                         rows.push(RowPos { uid: m.clone(), slot_top, pill, grouped });
                     }
                 }

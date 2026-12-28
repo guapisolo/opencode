@@ -28,9 +28,6 @@ pub(crate) use pinned::{PinActions, PinDetails, PinTitle};
 use items::{SUB_META, session_project, status_mark};
 use nesting::{Nesting, guides, nesting_of, row_start, stem};
 
-/// Side tabs' rows sit 3 pt apart (`SLOT_H`, `sections/model.rs`); Recent's match.
-pub(super) const ROW_GAP: f32 = 3.0;
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_row(
     s: &App,
@@ -55,11 +52,12 @@ pub(super) fn render_row(
                 row_el
             } else {
                 let nesting = nesting_of(Design::of(shown, under_project, under_server), under_project);
-                let mut stack = col().w_full().gap(ROW_GAP).child(row_el);
+                let gap = s.settings.new_navigation.spacing.row_gap();
+                let mut stack = col().w_full().gap(gap).child(row_el);
                 // push_node appends these as it returns from each subtree, deepest first.
                 for (i, more) in sr.more.iter().enumerate() {
                     let next = sr.more.get(i + 1).map(|m| m.depth).or(next_depth).unwrap_or(0);
-                    stack = stack.child(render_subagent_more(p, nesting, more, next));
+                    stack = stack.child(render_subagent_more(p, nesting, more, next, gap));
                 }
                 stack
             }
@@ -85,7 +83,7 @@ pub(super) fn render_section_rows(
     let under_project = matches!(sec.heading, Some(SectionHeading::Project { .. }));
     let under_server = matches!(sec.heading, Some(SectionHeading::Server { .. }));
     let size = sec.rows.len();
-    let mut list = col().w_full().gap(ROW_GAP).growth(GrowthSpec { spring: GLIDE, ..GrowthSpec::default() });
+    let mut list = col().w_full().gap(s.settings.new_navigation.spacing.row_gap()).growth(GrowthSpec { spring: GLIDE, ..GrowthSpec::default() });
     for (idx, r) in sec.rows.iter().enumerate() {
         let next_depth = sec.rows.get(idx + 1).and_then(|n| match n {
             Row::Session(sr) => Some(sr.depth),
@@ -222,7 +220,7 @@ fn subagent_toggle(p: &Pal, sr: &SessionRow, view: SubagentView) -> El {
             .mirror_in_rtl())
 }
 
-fn render_subagent_more(p: &Pal, nesting: Nesting, more: &SubagentMore, next_depth: usize) -> El {
+fn render_subagent_more(p: &Pal, nesting: Nesting, more: &SubagentMore, next_depth: usize, gap: f32) -> El {
     let mut depth_buf = [0u8; 20];
     let depth = format_u64(more.depth as u64, &mut depth_buf);
     let ver = {
@@ -232,7 +230,7 @@ fn render_subagent_more(p: &Pal, nesting: Nesting, more: &SubagentMore, next_dep
             (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
             opencode_i18n::locale().id(),
             session_view::scroller::device_scale().to_bits(),
-            (nesting as u8, more.parent_key.as_str(), more.parent_uid.as_str(), more.count, more.depth, more.expanded, next_depth),
+            (nesting as u8, more.parent_key.as_str(), more.parent_uid.as_str(), more.count, more.depth, more.expanded, next_depth, gap.to_bits()),
         )
             .hash(&mut h);
         h.finish()
@@ -254,7 +252,7 @@ fn render_subagent_more(p: &Pal, nesting: Nesting, more: &SubagentMore, next_dep
                         })
                         .child(fade(text(label).font(UI_MED).color(p.faint), UI_MED)),
                 )
-                .children(guides(p, nesting, more.depth, next_depth, 6.0))
+                .children(guides(p, nesting, more.depth, next_depth, 6.0, gap))
         })
     })
 }
@@ -555,7 +553,7 @@ fn render_session_row(
     let next = sr.more.first().map(|m| m.depth).or(next_depth).unwrap_or(0);
     el().w_full()
         .child(row_el)
-        .children(guides(p, nesting, sr.depth, next, if stacked { 8.0 } else { 6.0 }))
+        .children(guides(p, nesting, sr.depth, next, if stacked { 8.0 } else { 6.0 }, s.settings.new_navigation.spacing.row_gap()))
         .children(stem_top.map(|top| stem(p, nesting, sr.depth, top)))
 }
 /// A pinned row reorders by dragging (`pin_drag.rs`): it reports where it lays out, follows the

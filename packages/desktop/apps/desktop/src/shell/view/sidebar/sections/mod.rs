@@ -1,8 +1,5 @@
-//! Side tab sections, drawn: one list of side tabs, some under section headers (the sidebar's
-//! one header look, `section_head`) anywhere in it, set 18 pt clear of neighbouring sections
-//! and ungrouped tabs. With no sections it draws as the vertical `TabStrip` does (28 pt rows, 3 pt
-//! apart). Selected tabs wear a quiet neutral surface and inset ring, and while any are selected a
-//! small bar along the sidebar's foot counts them and offers Group (⌘G) and Clear.
+//! Side tabs share section headers and spacing with Recent. Selected tabs wear a quiet neutral
+//! surface and inset ring, and a bar at the sidebar's foot counts them and offers Group (⌘G) and Clear.
 
 mod bar;
 mod header;
@@ -30,7 +27,7 @@ const FADE: f32 = 16.0;
 /// How far the list's clip reaches into the sidebar's start padding (Recent's list reaches as far).
 const GUTTER: f32 = 8.0;
 /// Shared list geometry from `tabs::sections::model` so drawn rows and drag hit-testing stay locked.
-pub(super) use crate::tabs::sections::model::{HEAD_H, REACH, ROW_H, SLOT_H};
+pub(super) use crate::tabs::sections::model::{HEAD_H, ROW_H};
 
 /// What the list moves on: the rows a slot folding, a fold or a header pushes, and the rows a
 /// drag passes. Shared with Recent's list (`row_motion`).
@@ -119,6 +116,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
     // and its `Vec` allocation/clones whenever `!show_hints`.
     let nav_order = if show_hints { s.nav_order() } else { Vec::new() };
     let style = look::section_style(s);
+    let reach = style.spacing.reach();
     let preview_on = st.drag.shows_preview() && preview::surface_open(s);
     let settling = st.drag.settling().is_some();
     let preview_frame = preview_on.then(|| preview::items_box_and_viewport(s, settling)).flatten();
@@ -166,7 +164,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         && !settling
         && (laid.entries.len() > rune_kit::shell::BAND_PAST
             || total_visible_tabs > rune_kit::shell::BAND_PAST))
-        .then(|| visible_band(live));
+        .then(|| scroll_band(sec::SCROLL_KEY, sec::ITEMS_KEY, style.spacing, Some(live)));
     live.banded.set(band.is_some());
     let row_ctx = row::RowCtx::new(s, p, show_hints);
     if band.is_some() {
@@ -201,7 +199,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         look::Place { over, hidden: tab_hidden(uid), bare: false, moved }
     };
     let list_header = super::section_head::list_header(s, p);
-    let mut items = col().key(sec::ITEMS_KEY).w_full().mt(-REACH).motion(GLIDE).on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
+    let mut items = col().key(sec::ITEMS_KEY).w_full().mt(-reach).motion(GLIDE).on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
         tx.live_only();
         let live = s.kernel.slots.untracked(&LIVE);
         live.rects.borrow_mut().insert("content".into(), r);
@@ -215,7 +213,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
             _ => items,
         }
     };
-    // What the last entry left below its own ground: a row's slot reaches `REACH` past it.
+    // A row's slot extends half a gap below its visible edge.
     let entry_count = laid.entries.len();
     let mut y = 0.0_f32;
     let mut below: Option<f32> = None;
@@ -236,7 +234,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                     }
                     y += slot_h;
                 }
-                below = Some(REACH);
+                below = Some(reach);
             }
             Entry::Section(section, tabs) => {
                 let above = style.above(below);
@@ -252,7 +250,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                     tabs.iter().filter_map(|&i| s.tabs.get(i)).map(|t| style.slot_h(t.uid_str(), grouped)).sum()
                 };
                 let block_top = y + above;
-                let block_h = HEAD_H + if section.collapsed { 0.0 } else { REACH + rows_h };
+                let block_h = HEAD_H + if section.collapsed { 0.0 } else { reach + rows_h };
                 let total_entry_h = above + block_h + after;
                 let hidden_sec = sec_hidden(&section.id);
                 let created = st.naming.is_created(&section.id);
@@ -277,7 +275,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                 let mut rows = None;
                 if !section.collapsed {
                     let mut rows_out: Vec<El> = Vec::new();
-                    let mut row_y = block_top + HEAD_H + REACH;
+                    let mut row_y = block_top + HEAD_H + reach;
                     let mut row_run: Option<(usize, f32)> = None;
                     let flush_rows = |rows_out: &mut Vec<El>, run: &mut Option<(usize, f32)>| {
                         if let Some((from, h)) = run.take()
@@ -309,14 +307,11 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                     rows = Some(rows_out);
                 }
                 let rail = grouped.then_some(p.border_muted);
-                let mut block = section_block(s, &section.id, above, Some(header), rows, created, REACH, rail);
-                // Vertical spacing matches `model::measure` so overlay drag stays locked.
-                if after > 0.0 {
-                    block = block.mb(after);
-                }
+                // The margin can be negative when the section gap is smaller than the row padding.
+                let block = section_block(s, &section.id, above, Some(header), rows, created, reach, rail).mb(after);
                 below = Some(trail);
                 y += total_entry_h;
-                block = if hidden_sec {
+                let block = if hidden_sec {
                     block.opacity(0.0).opacity_motion(Spring::NONE).offset(0.0, 0.0).offset_motion(rune::Anim::INSTANT).motion_intent(rune::MotionIntent::CUT)
                 } else {
                     block.opacity(1.0).opacity_motion(Spring::NONE).offset(0.0, st.drag.block_shift(&section.id)).motion_intent(rune::MotionIntent::CUT)
@@ -497,49 +492,20 @@ fn compute_kept_focus_neighbors(
     (kept_tabs, kept_headers)
 }
 
-/// Quantized visible Y span `[lo, hi)` in `sec::ITEMS_KEY` points (`6 * SLOT_H` step and
-/// overscan), subscribed via `window_layout_with` so scrolling inside a step skips view
-/// rebuilds while crossing a step boundary shifts the mounted window.
-fn visible_band(live: &sec::Live) -> (f32, f32) {
-    const STEP: f32 = SLOT_H * 6.0;
-    const OVERSCAN: f32 = SLOT_H * 6.0;
-    const FALLBACK_VP: f32 = 1200.0;
-    let vp_top = rune::memo::window_layout_with(sec::SCROLL_KEY, |r| r[1].round() as i32);
-    let band = match vp_top {
-        Some(top) => {
-            let top_f = top as f32;
-            rune::memo::window_layout_with(sec::ITEMS_KEY, move |r| {
-                let scroll_y = (top_f - r[1]).max(0.0);
-                (scroll_y / STEP).floor() as i32
-            })
-            .unwrap_or_else(|| (live.scroll_pos.get().offset[1].max(0.0) / STEP).floor() as i32)
-        }
-        None => (live.scroll_pos.get().offset[1].max(0.0) / STEP).floor() as i32,
-    };
-    let vp_h = rune::memo::layout_with(sec::SCROLL_KEY, |r| (r[3] / STEP).ceil() as i32)
-        .map(|steps| steps.max(1) as f32 * STEP)
-        .unwrap_or_else(|| {
-            let h = live.scroll_rect.get()[3];
-            if h > 0.0 { h } else { FALLBACK_VP }
-        });
-    let band_start = (band.max(0) as f32) * STEP;
-    ((band_start - OVERSCAN).max(0.0), band_start + STEP + vp_h + OVERSCAN)
-}
-
-/// [`visible_band`] for another scroller: the quantized span `[lo, hi)` of `items_key`'s points
-/// that `scroll_key` shows, plus overscan. Recent's list skips rows outside it as side tabs do.
-pub(crate) fn scroll_band(scroll_key: &'static str, items_key: &'static str) -> (f32, f32) {
-    const STEP: f32 = SLOT_H * 6.0;
-    const OVERSCAN: f32 = SLOT_H * 6.0;
+/// Quantize the viewport and overscan in six-row steps so scrolling inside a step skips rebuilds.
+pub(crate) fn scroll_band(scroll_key: &'static str, items_key: &'static str, spacing: sec::model::SidebarSpacing, live: Option<&sec::Live>) -> (f32, f32) {
+    let step = (ROW_H + spacing.row_gap()) * 6.0;
     let band = rune::memo::window_layout_with(scroll_key, |r| r[1].round() as i32)
         .and_then(|top| {
             let top_f = top as f32;
-            rune::memo::window_layout_with(items_key, move |r| ((top_f - r[1]).max(0.0) / STEP).floor() as i32)
+            rune::memo::window_layout_with(items_key, move |r| ((top_f - r[1]).max(0.0) / step).floor() as i32)
         })
-        .unwrap_or(0);
-    let vp_h = rune::memo::layout_with(scroll_key, |r| (r[3] / STEP).ceil() as i32).map_or(1200.0, |steps| steps.max(1) as f32 * STEP);
-    let band_start = (band.max(0) as f32) * STEP;
-    ((band_start - OVERSCAN).max(0.0), band_start + STEP + vp_h + OVERSCAN)
+        .unwrap_or_else(|| live.map_or(0, |l| (l.scroll_pos.get().offset[1].max(0.0) / step).floor() as i32));
+    let vp_h = rune::memo::layout_with(scroll_key, move |r| (r[3] / step).ceil() as i32)
+        .map(|steps| steps.max(1) as f32 * step)
+        .unwrap_or_else(|| live.map(|l| l.scroll_rect.get()[3]).filter(|&h| h > 0.0).unwrap_or(1200.0));
+    let band_start = band.max(0) as f32 * step;
+    ((band_start - step).max(0.0), band_start + step + vp_h + step)
 }
 
 fn band_spacer_key(key: &str, h: f32) -> El {

@@ -611,6 +611,8 @@
   "rune.navigation.sort.manual": "手动",
   "rune.navigation.sort.recent": "最近",
   "rune.navigation.sort.title": "排序",
+  "rune.navigation.spacing.row": "侧边栏会话间距",
+  "rune.navigation.spacing.section": "侧边栏分组间距",
   "rune.navigation.view.actions": "操作",
   "rune.navigation.view.row": "显示",
   "rune.rename.auto": "自动",

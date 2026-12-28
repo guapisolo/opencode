@@ -1,10 +1,14 @@
 //! Navigation settings (Tabs or the Sidebar list)
 //! (`packages/app/src/shell/navigation/{contract,seed}.ts`, `settings/model.tsx`, `opencode#67793`).
 
+use opencode_runtime::sections::model::SidebarSpacing;
 use serde_json::{Value, json};
 
 use crate::prefs::named_enum;
 use crate::row_layout::RowLayout;
+
+pub(crate) const MAX_SECTION_GAP: u8 = 32;
+pub(crate) const MAX_ROW_GAP: u8 = 12;
 
 named_enum! {
     NavMode {
@@ -112,6 +116,7 @@ pub struct NavigationSettings {
     pub mode: NavMode,
     /// Only read in Sidebar mode; Tabs are always at the top.
     pub sidebar_sort: SidebarSort,
+    pub spacing: SidebarSpacing,
     pub group_by: GroupBy,
     pub manual_group_by: ManualGroupBy,
     /// Experimental › Sidebar needs attention only: under `GroupBy::Status`, group only
@@ -143,6 +148,7 @@ impl Default for NavigationSettings {
         Self {
             mode: NavMode::Tabs,
             sidebar_sort: SidebarSort::Recent,
+            spacing: SidebarSpacing::default(),
             group_by: GroupBy::None,
             manual_group_by: ManualGroupBy::None,
             needs_attention_only: false,
@@ -215,6 +221,8 @@ impl NavigationSettings {
         let mut obj = json!({
             "mode": self.mode.name(),
             "sidebarSort": self.sidebar_sort.name(),
+            "sectionGap": self.spacing.section,
+            "rowGap": self.spacing.row,
             "groupBy": self.group_by.name(),
             "manualGroupBy": self.manual_group_by.name(),
             "needsAttentionOnly": self.needs_attention_only,
@@ -246,9 +254,16 @@ impl NavigationSettings {
             .unwrap_or(d.row_actions);
         // Side tabs were Tabs at the side; they're now the Sidebar sorted by Manual.
         let side_tabs = v["mode"].as_str() == Some("tabs") && v["tabPosition"].as_str() == Some("side");
+        let gap = |key: &str, default: u8, max: u8| {
+            v[key].as_u64().filter(|&n| n <= u64::from(max)).map_or(default, |n| n as u8)
+        };
         Self {
             mode: if side_tabs { NavMode::Sessions } else { NavMode::parse(v["mode"].as_str()) },
             sidebar_sort: if side_tabs { SidebarSort::Manual } else { SidebarSort::parse(v["sidebarSort"].as_str()) },
+            spacing: SidebarSpacing {
+                section: gap("sectionGap", d.spacing.section, MAX_SECTION_GAP),
+                row: gap("rowGap", d.spacing.row, MAX_ROW_GAP),
+            },
             group_by: GroupBy::parse(v["groupBy"].as_str()),
             manual_group_by: ManualGroupBy::parse(v["manualGroupBy"].as_str()),
             needs_attention_only: v["needsAttentionOnly"].as_bool().unwrap_or(d.needs_attention_only),
