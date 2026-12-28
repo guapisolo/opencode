@@ -1,11 +1,11 @@
-//! Reordering Group by Project's groups in the Recent sidebar by dragging a group's header.
+//! Reordering custom sections and project groups by their headers in the Recent sidebar.
 //!
-//! The groups start in alphabetical order and keep their places as sessions update; a dragged
+//! Project groups start in alphabetical order and keep their places as sessions update; a dragged
 //! order is Manual's Group by Project's (`tabs::sections` `group_order`, saved beside its folds),
 //! so the groups list alike in both sorts. A project not in it yet goes after the dragged ones,
 //! by name.
 //!
-//! Follows the pinned rows' drag (`pin_drag.rs`): a press on a project's header lifts its group,
+//! Follows the pinned rows' drag (`pin_drag.rs`): a press on a header lifts its group,
 //! header and rows together, after 4 pt (8 pt on touch). It follows the pointer among the groups,
 //! the groups it passes step aside, and letting go writes the new order. Escape or a lost gesture
 //! puts it back, and the click a drag ends with doesn't fold the group.
@@ -18,6 +18,7 @@ use rustc_hash::FxHashMap;
 
 use super::super::view_model::{NO_PROJECT, SectionHeading};
 use crate::App;
+use crate::tabs::sections::sessions;
 use crate::view::sidebar::row_motion::GLIDE;
 
 const MOUSE_SLOP: f32 = 4.0;
@@ -35,7 +36,7 @@ pub(crate) struct GroupLive {
     rects: RefCell<FxHashMap<String, [f32; 4]>>,
     /// Whether `list::view` is currently band-culling sections. While set, offscreen groups omit
     /// `on_layout_tx` reports and previously visited ones would retain stale window-Y rects after
-    /// scrolling, so `lift_groups` reads complete list-local spans from `list::project_group_spans`.
+    /// scrolling, so `lift_groups` reads complete list-local spans from `list::group_spans`.
     banded: Cell<bool>,
 }
 
@@ -80,8 +81,7 @@ pub(crate) enum Event<'a> {
 pub(crate) enum Effect {
     None,
     Redraw,
-    /// The groups in their new order.
-    Reorder { ids: Vec<String> },
+    Reorder { ids: Vec<String>, from: usize, to: usize },
     /// Drop the press: it ends a drag.
     Swallow,
 }
@@ -144,7 +144,7 @@ impl GroupDrag {
                 *self = Self::Lifted { id, ids, slots, from, to, dy };
                 Effect::Redraw
             }
-            (Self::Lifted { id, mut ids, from, to, .. }, Event::Up { cancelled }) => {
+            (Self::Lifted { id, ids, from, to, .. }, Event::Up { cancelled }) => {
                 if cancelled {
                     *self = Self::Idle;
                     return Effect::Redraw;
@@ -153,9 +153,7 @@ impl GroupDrag {
                 if from == to {
                     return Effect::Redraw;
                 }
-                let moved = ids.remove(from);
-                ids.insert(to, moved);
-                Effect::Reorder { ids }
+                Effect::Reorder { ids, from, to }
             }
             (Self::Pressed { .. }, Event::Up { .. }) => Effect::None,
             (Self::Dropped { id }, Event::Press { id: pressed }) => {
@@ -175,16 +173,24 @@ pub(crate) fn register(builder: &mut KernelBuilder<App>) {
     builder.register_slot(&GROUP_LIVE);
 }
 
-/// The list's project groups, in order, by section id.
-fn group_ids(s: &App) -> Vec<String> {
-    let (_, view) = super::super::cached_view(s);
-    view.sections.iter().filter(|sec| matches!(sec.heading, Some(SectionHeading::Project { .. }))).map(|sec| sec.id.clone()).collect()
+/// The two adjacent runs in Group by Project have independent orders.
+pub(super) fn peer(id: &str, heading: Option<&SectionHeading>) -> bool {
+    match heading {
+        Some(SectionHeading::User { .. }) => sessions::from_list_id(id).is_some(),
+        Some(SectionHeading::Project { .. }) => sessions::from_list_id(id).is_none(),
+        _ => false,
+    }
 }
 
-/// Saves `ids`' order as Manual's, whose no-project group is `GROUP` alone.
-fn write_order(s: &mut App, ids: &[String]) {
+fn write_order(s: &mut App, mut ids: Vec<String>, from: usize, to: usize) {
     use crate::tabs::sections::model::GROUP;
-    let order: Vec<String> = ids.iter().map(|id| if id == NO_PROJECT { GROUP.to_owned() } else { id.clone() }).collect();
+    if let Some(id) = sessions::from_list_id(&ids[from]) {
+        sessions::reorder(s, id, to);
+        return;
+    }
+    let moved = ids.remove(from);
+    ids.insert(to, moved);
+    let order: Vec<String> = ids.into_iter().map(|id| if id == NO_PROJECT { GROUP.to_owned() } else { id }).collect();
     crate::tabs::sections::order_groups(s, &order);
 }
 
@@ -221,7 +227,7 @@ pub(crate) fn poll(s: &mut App) -> bool {
     true
 }
 
-/// A project group header's `on_drag`.
+/// A group header's `on_drag`.
 pub(crate) fn on_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
     if tx.button() != rune::PointerButton::Primary {
         return;
@@ -240,16 +246,16 @@ pub(crate) fn on_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
             if matches!(s.kernel.slots.untracked(&GROUP_DRAG), GroupDrag::Idle | GroupDrag::Dropped { .. }) {
                 return;
             }
-            let groups = lift_groups(s);
+            let groups = lift_groups(s, id);
             s.kernel.slots.get_mut(&GROUP_DRAG).step(Event::Move { dx: d.dx, dy: d.dy, groups: &groups })
         }
         Phase::Up => s.kernel.slots.get_mut(&GROUP_DRAG).step(Event::Up { cancelled: d.cancelled() }),
     };
     match effect {
         Effect::Redraw => tx.animated(),
-        Effect::Reorder { ids } => {
+        Effect::Reorder { ids, from, to } => {
             tx.animated();
-            write_order(s, &ids);
+            write_order(s, ids, from, to);
         }
         Effect::None | Effect::Swallow => {}
     }
@@ -261,25 +267,28 @@ pub(crate) fn on_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
 }
 
 /// The groups with their blocks' tops and heights, from their last layout when every group is
-/// mounted and measured, or complete list-local spans from `list::project_group_spans` while
+/// mounted and measured, or complete list-local spans from `list::group_spans` while
 /// band-culling (or if any group has not yet reported a layout rect) so culled groups are never
 /// omitted from the saved drag order. While lifted the slots the lift took are used instead, so
 /// this only reads layout before the lift.
-fn lift_groups(s: &App) -> Vec<(String, [f32; 2])> {
+fn lift_groups(s: &App, id: &str) -> Vec<(String, [f32; 2])> {
     if matches!(s.kernel.slots.untracked(&GROUP_DRAG), GroupDrag::Lifted { .. }) {
         return Vec::new();
     }
     if s.kernel.slots.untracked(&GROUP_LIVE).banded.get() {
-        return super::project_group_spans(s);
+        return super::group_spans(s, id);
     }
-    let ids = group_ids(s);
+    let (_, view) = super::super::cached_view(s);
     let out: Option<Vec<(String, [f32; 2])>> = {
         let live = s.kernel.slots.untracked(&GROUP_LIVE);
         let mut rects = live.rects.borrow_mut();
-        rects.retain(|id, _| ids.contains(id));
-        ids.into_iter().map(|id| rects.get(&id).map(|r| (id, [r[1], r[3]]))).collect()
+        rects.retain(|key, _| view.sections.iter().any(|sec| &sec.id == key));
+        view.sections.iter()
+            .filter(|sec| peer(id, sec.heading.as_ref()))
+            .map(|sec| rects.get(&sec.id).map(|r| (sec.id.clone(), [r[1], r[3]])))
+            .collect()
     };
-    out.unwrap_or_else(|| super::project_group_spans(s))
+    out.unwrap_or_else(|| super::group_spans(s, id))
 }
 
 /// Group `id`'s block: reports where it lays out, follows the pointer above the other groups

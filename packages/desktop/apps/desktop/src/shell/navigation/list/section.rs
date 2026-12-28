@@ -36,7 +36,6 @@ pub(super) fn drop_target(s: &App, p: &Pal, block: El, key: &str, id: Option<&st
         match payload.downcast_ref::<Dragged>() {
             Some(Dragged::Session(uid)) => doc.section_of(uid).map(|sec| sec.id.as_str()) != target.as_deref(),
             Some(Dragged::Pinned(_)) => target.as_deref().is_none_or(|id| doc.get(id).is_some()),
-            Some(Dragged::Section(id)) => target.as_deref().is_some_and(|to| to != id),
             None => false,
         }
     }).on_payload_hover(move |s: &mut App, hover, tx| {
@@ -59,12 +58,6 @@ pub(super) fn drop_target(s: &App, p: &Pal, block: El, key: &str, id: Option<&st
                 }
                 crate::tabs::pins::update(s, |doc| doc.unpin(pin));
             }
-            (Dragged::Section(id), Some(target)) => {
-                if let Some(to) = sections::state(s).doc.sections.iter().position(|sec| sec.id == target) {
-                    sessions::reorder(s, id, to);
-                }
-            }
-            (Dragged::Section(_), None) => {}
         }
     })
 }

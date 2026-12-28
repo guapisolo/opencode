@@ -11,7 +11,7 @@ use std::time::Duration;
 use opencode_feature_settings::new_navigation::RowAction;
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
-use opencode_ui::palette::Pal;
+use opencode_ui::palette::{Elevate, Pal};
 use rune::{Color, El, Key, KeyEvent, Mods, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -570,7 +570,12 @@ pub fn view(s: &App, p: &Pal) -> El {
             let block = crate::view::sidebar::sections::section_block(s, &section.id, above, header, rows, false, 0.0, rail, virtual_band);
             let block = if under_project { group_drag::block(block, &section.id, groups_drag) } else { block };
             blocks = blocks.child(match &section.heading {
-                Some(SectionHeading::User { id, .. }) => section::drop_target(s, p, block, &section.id, Some(id)),
+                Some(SectionHeading::User { id, .. }) if s.settings.sidebar_sections() => {
+                    let block = group_drag::block(block, &section.id, groups_drag);
+                    let block = if groups_drag.lifted(&section.id) { block.fill(p.bg_deep).elevate(p.floating) } else { block };
+                    section::drop_target(s, p, block, &section.id, Some(id))
+                }
+                Some(SectionHeading::User { .. }) => block,
                 Some(SectionHeading::Hidden | SectionHeading::Running) | None => block,
                 // Leaving a section restores automatic grouping; the session's project and status stay put.
                 _ => section::drop_target(s, p, block, &section.id, None),
@@ -678,10 +683,10 @@ fn row_height(r: &Row, design: Design) -> f32 {
     }
 }
 
-/// List-local `(section_id, [top, height])` spans for every project group in rendered order,
+/// List-local `(section_id, [top, height])` spans for every peer of `id` in rendered order,
 /// including band-culled sections. Called by `group_drag` only when lifting a drag so culled
 /// groups stay in the saved order and previously visited offscreen rects cannot go stale.
-fn project_group_spans(s: &App) -> Vec<(String, [f32; 2])> {
+fn group_spans(s: &App, id: &str) -> Vec<(String, [f32; 2])> {
     let (input, list_view) = super::cached_view(s);
     let settings = &s.settings.new_navigation;
     let shown = Shown::of(settings, input.servers.len());
@@ -721,7 +726,7 @@ fn project_group_spans(s: &App) -> Vec<(String, [f32; 2])> {
             }
         }
         if section::has_footer(section) { sec_h += section_head::H; }
-        if under_project {
+        if group_drag::peer(id, section.heading.as_ref()) {
             out.push((section.id.clone(), [sec_top, sec_h]));
         }
         y = sec_top + sec_h;

@@ -12,6 +12,7 @@ use super::*;
 use super::super::project_head::{self, Place};
 use super::super::section_head;
 use opencode_kit::servers::ServerKey;
+use crate::shell::navigation::list::group_drag;
 use crate::tabs::sections::{self as sec, Drop, FIELD, LIVE, SECTIONS, Section, naming};
 use opencode_i18n::t;
 use opencode_ui::virtual_key::with_prefixed_key;
@@ -296,8 +297,11 @@ pub(crate) fn recent(s: &App, p: &Pal, key: &str, id: &str, name: &str, collapse
     rune::memo(key, ver, || {
         let head = section_head::motion(row().key(key).role("button").label(if collapsed { format!("{name} ({count})") } else { name.to_owned() }).expanded(!collapsed)
             .w_full().h(H).center_y().radius(section_head::RADIUS).focus_inset(p));
+        let list_id: Rc<str> = Rc::from(sec::sessions::list_id(id));
         let (head, tail) = if sections {
-            (head.drag_payload(sec::sessions::Dragged::Section(id.to_owned())), recent_tail(p, id, anchor, open, narrow, collapsed, count, status))
+            let drag_id = Rc::clone(&list_id);
+            let head = head.on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| group_drag::on_drag(s, &drag_id, d, tx));
+            (head, recent_tail(p, id, anchor, open, narrow, collapsed, count, status))
         } else {
             (head, section_head::tail(removable_end_slot(p, id, status)))
         };
@@ -308,7 +312,11 @@ pub(crate) fn recent(s: &App, p: &Pal, key: &str, id: &str, name: &str, collapse
             .children(section_head::folded_count(s, p, collapsed, count))
             .child(el().grow(1.0))
             .child(tail)
-            .on_press(move |s: &mut App, tx: &mut Tx| sec::toggle(s, &toggle_id, tx))
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                if !group_drag::take_press(s, &list_id) {
+                    sec::toggle(s, &toggle_id, tx);
+                }
+            })
             .on_double_press(move |s: &mut App, tx: &mut Tx| sec::start_rename(s, &rename_id, tx))
             .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| super::menu::recent_header(s, &menu_id, collapsed, press.into(), tx))
     })
