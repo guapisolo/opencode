@@ -11,6 +11,9 @@ import {
   jsonErrorResponse,
   matchTrailingToolTurn,
   parseDataImageUrl,
+  renderConversation,
+  renderDelta,
+  renderMessages,
   resolveFinalStepUsage,
   toSdkInputSchema,
   toSdkUsageFromCli,
@@ -477,7 +480,7 @@ export function createRuntime(deps: CursorRuntimeDeps) {
       .map((m) => extractPlainText(m.content).trim())
       .filter(Boolean)
     const nonSystem = messages.filter((m) => m.role !== "system")
-    const promptBody = nonSystem.map((m) => `${m.role.toUpperCase()}:\n${extractPlainText(m.content)}`).join("\n\n")
+    const promptBody = renderMessages(nonSystem)
     const prompt = (systemTexts.length > 0 ? `${systemTexts.join("\n\n")}\n\n${promptBody}` : promptBody).trim() || "Continue."
 
     let agent: SDKAgent
@@ -624,9 +627,11 @@ export function createRuntime(deps: CursorRuntimeDeps) {
               ]
               pending.resolve({ content })
             }
-            // Unblock any remaining tool calls from the same batch if host skipped them.
+            // Unblock any remaining tool calls from the same batch if host skipped them. Calls still queued missed that
+            // batch, so the host has not seen them yet; they go out through the sink attached above.
+            const queued = new Set(existingRun.queuedToolCalls.map((call) => call.id))
             for (const [id, pending] of existingRun.pendingTools.entries()) {
-              if (resolvedIds.has(id)) continue
+              if (resolvedIds.has(id) || queued.has(id)) continue
               existingRun.pendingTools.delete(id)
               pending.resolve({
                 content: [{ type: "text", text: "Tool call was skipped or cancelled by host." }],
@@ -679,14 +684,10 @@ export function createRuntime(deps: CursorRuntimeDeps) {
     let sendPayload: { text: string; images: SDKImage[] }
     if (!isFresh && canContinue && prevState) {
       const deltaMsgs = nonSystem.slice(prevState.syncedCount)
-      const texts: string[] = []
-      const imgs: SDKImage[] = []
-      for (const msg of deltaMsgs) {
-        const ext = extractTextAndSdkImages(msg.content)
-        if (ext.text.trim()) texts.push(ext.text.trim())
-        imgs.push(...ext.images)
+      sendPayload = {
+        text: renderDelta(deltaMsgs) || "Continue.",
+        images: deltaMsgs.flatMap((msg) => extractTextAndSdkImages(msg.content).images),
       }
-      sendPayload = { text: texts.join("\n\n").trim() || "Continue.", images: imgs }
     } else {
       sendPayload = buildFreshSdkPayload(messages, hasCustomTools)
     }
@@ -774,6 +775,7 @@ export function createRuntime(deps: CursorRuntimeDeps) {
       prev.syncedCount > 0 &&
       nonSystem[prev.syncedCount - 1]?.role === "assistant"
 
+    const textOf = (content: OpenAIMessage["content"]) => extractCliContent(content, tempFiles)
     let prompt: string
     let resumeId: string | undefined
     if (input.kind !== "primary") {
@@ -781,29 +783,13 @@ export function createRuntime(deps: CursorRuntimeDeps) {
         .filter((m) => m.role === "system")
         .map((m) => extractCliContent(m.content, tempFiles))
         .filter(Boolean)
-      const bodyText = nonSystem
-        .map((m) => `${m.role.toUpperCase()}:\n${extractCliContent(m.content, tempFiles)}`)
-        .join("\n\n")
+      const bodyText = renderMessages(nonSystem, textOf)
       prompt = (sys.length > 0 ? `${sys.join("\n\n")}\n\n${bodyText}` : bodyText).trim() || "Continue."
     } else if (canResume && prev) {
       resumeId = prev.agentId
-      prompt =
-        nonSystem
-          .slice(prev.syncedCount)
-          .map((m) => extractCliContent(m.content, tempFiles))
-          .filter(Boolean)
-          .join("\n\n")
-          .trim() || "Continue."
-    } else if (nonSystem.length <= 1) {
-      prompt = (nonSystem[0] ? extractCliContent(nonSystem[0].content, tempFiles) : "").trim() || "Hello."
+      prompt = renderDelta(nonSystem.slice(prev.syncedCount), textOf) || "Continue."
     } else {
-      const prior = nonSystem
-        .slice(0, -1)
-        .map((m) => `[${m.role}]\n${extractCliContent(m.content, tempFiles).slice(0, 4000)}`)
-        .join("\n\n")
-      const latestMsg = nonSystem[nonSystem.length - 1]
-      const latest = latestMsg ? extractCliContent(latestMsg.content, tempFiles) : ""
-      prompt = `<prior_conversation>\n${prior}\n</prior_conversation>\n\n${latest}`.trim()
+      prompt = renderConversation(nonSystem, textOf) || "Hello."
     }
 
     const env = getEnv()

@@ -441,6 +441,58 @@ function resolveAttachmentTargetId(
   return undefined
 }
 
+/**
+ * Renders messages as labeled text with each tool call's name and arguments. OpenCode's compaction already bounds the
+ * history it sends, so nothing is shortened here.
+ */
+export function renderMessages(
+  messages: readonly OpenAIMessage[],
+  textOf: (content: OpenAIMessage["content"]) => string = extractPlainText,
+): string {
+  return messages
+    .flatMap((msg) => {
+      const text = textOf(msg.content).trim()
+      if (msg.role === "tool") return [`[tool result ${msg.tool_call_id ?? ""}]\n${text || "(empty tool output)"}`]
+      return [
+        ...(text ? [`[${msg.role}]\n${text}`] : []),
+        // Past tense, so the model reads these as history rather than as a syntax for calling tools.
+        ...(msg.tool_calls ?? []).map(
+          (call) =>
+            `[${msg.role} called ${call.function?.name ?? ""}, ${call.id ?? ""}]\n${call.function?.arguments ?? ""}`,
+        ),
+      ]
+    })
+    .join("\n\n")
+}
+
+/**
+ * Renders messages a Cursor agent has not seen as one prompt, because Cursor accepts a single user message. A trailing
+ * user message stays the prompt and the rest becomes labeled history.
+ */
+export function renderConversation(
+  messages: readonly OpenAIMessage[],
+  textOf: (content: OpenAIMessage["content"]) => string = extractPlainText,
+): string {
+  const last = messages.at(-1)
+  const prompt = last?.role === "user" ? last : undefined
+  const history = renderMessages(prompt ? messages.slice(0, -1) : messages, textOf)
+  const request = prompt ? textOf(prompt.content).trim() : "Continue from where the conversation above stopped."
+  if (!history) return prompt ? request : ""
+  return `<prior_conversation>\n${history}\n</prior_conversation>\n\n${request}`.trim()
+}
+
+/** Renders what was added since a resumed agent last replied. Prompts alone need no labels. */
+export function renderDelta(
+  messages: readonly OpenAIMessage[],
+  textOf: (content: OpenAIMessage["content"]) => string = extractPlainText,
+): string {
+  if (messages.some((msg) => msg.role !== "user")) return renderConversation(messages, textOf)
+  return messages
+    .map((msg) => textOf(msg.content).trim())
+    .filter(Boolean)
+    .join("\n\n")
+}
+
 export function buildFreshSdkPayload(
   messages: readonly OpenAIMessage[],
   hasCustomTools: boolean,
@@ -450,7 +502,6 @@ export function buildFreshSdkPayload(
     .map((m) => extractPlainText(m.content).trim())
     .filter(Boolean)
   const nonSystem = messages.filter((m) => m.role !== "system")
-  const images: SDKImage[] = []
   const sections: string[] = []
 
   if (systemTexts.length > 0) {
@@ -460,34 +511,13 @@ export function buildFreshSdkPayload(
     sections.push(`<opencode_host_instructions>${toolNote}\n${systemTexts.join("\n\n")}\n</opencode_host_instructions>`)
   }
 
-  if (nonSystem.length <= 1) {
-    const first = nonSystem[0]
-    if (first) {
-      const extracted = extractTextAndSdkImages(first.content)
-      images.push(...extracted.images)
-      if (extracted.text.trim()) sections.push(extracted.text.trim())
-    }
-  } else {
-    const prior = nonSystem.slice(0, -1)
-    const latest = nonSystem[nonSystem.length - 1]
-    const historyLines: string[] = []
-    for (const msg of prior) {
-      const t = extractPlainText(msg.content).trim()
-      if (!t) continue
-      const clipped = t.length > 4000 ? `${t.slice(0, 4000)}\n...[truncated]` : t
-      historyLines.push(`[${msg.role}]\n${clipped}`)
-    }
-    if (historyLines.length > 0) {
-      sections.push(`<prior_conversation>\n${historyLines.join("\n\n")}\n</prior_conversation>`)
-    }
-    if (latest) {
-      const latestExtracted = extractTextAndSdkImages(latest.content)
-      images.push(...latestExtracted.images)
-      if (latestExtracted.text.trim()) sections.push(latestExtracted.text.trim())
-    }
-  }
+  const conversation = renderConversation(nonSystem)
+  if (conversation) sections.push(conversation)
 
-  return { text: sections.join("\n\n").trim() || "Continue.", images }
+  return {
+    text: sections.join("\n\n").trim() || "Continue.",
+    images: extractTextAndSdkImages(nonSystem.at(-1)?.content).images,
+  }
 }
 
 function sseBytes(payload: unknown): Uint8Array {

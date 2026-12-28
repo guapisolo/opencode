@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test"
+import { chmod } from "node:fs/promises"
+import path from "node:path"
 import { Effect } from "effect"
 import { Credential } from "@opencode/core/credential"
 import { Environment } from "@opencode/core/environment/index"
@@ -10,8 +12,10 @@ import { ProviderPlugins } from "@opencode/core/plugin/provider"
 import { buildSdkCatalog, INTEGRATION_ID, parseCliModelsOutput, PROVIDER_ID } from "@opencode/core/plugin/provider/cursor/catalog"
 import { CursorPlugin, ID, make, type CursorPluginDeps } from "@opencode/core/plugin/provider/cursor/index"
 import {
+  buildFreshSdkPayload,
   buildToolResultContents,
   matchTrailingToolTurn,
+  renderDelta,
   resolveFinalStepUsage,
   toSdkUsageFromCli,
   toTokenUsageFromModelCall,
@@ -337,6 +341,70 @@ describe("Cursor trailing tool-turn matching (image attachments)", () => {
   })
 })
 
+describe("Cursor history rendering", () => {
+  const checkpoint = `<conversation-checkpoint>\n${"s".repeat(9_000)}\nEND_OF_CHECKPOINT\n</conversation-checkpoint>`
+  const toolTurn: OpenAIMessage[] = [
+    {
+      role: "assistant",
+      content: null,
+      tool_calls: [
+        { id: "call_a", function: { name: "read", arguments: '{"path":"a.ts"}' } },
+        { id: "call_b", function: { name: "shell", arguments: '{"command":"ls"}' } },
+      ],
+    },
+    { role: "tool", tool_call_id: "call_a", content: `${"x".repeat(6_000)}END_OF_A` },
+    { role: "tool", tool_call_id: "call_b", content: "" },
+  ]
+
+  test("a rebuilt agent gets long messages whole and each tool call with its result", () => {
+    const payload = buildFreshSdkPayload(
+      [
+        { role: "system", content: "Be brief." },
+        { role: "user", content: checkpoint },
+        ...toolTurn,
+        { role: "assistant", content: "Both done." },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Next" },
+            { type: "image_url", image_url: { url: PNG_DATA_URL } },
+          ],
+        },
+      ],
+      false,
+    )
+    expect(payload.text).toBe(
+      [
+        "<opencode_host_instructions>\nBe brief.\n</opencode_host_instructions>",
+        `<prior_conversation>\n[user]\n${checkpoint}`,
+        '[assistant called read, call_a]\n{"path":"a.ts"}',
+        '[assistant called shell, call_b]\n{"command":"ls"}',
+        `[tool result call_a]\n${"x".repeat(6_000)}END_OF_A`,
+        "[tool result call_b]\n(empty tool output)",
+        "[assistant]\nBoth done.\n</prior_conversation>",
+        "Next",
+      ].join("\n\n"),
+    )
+    expect(payload.images).toEqual([{ data: PNG_BASE64, mimeType: "image/png" }])
+  })
+
+  test("a trailing tool result stays in the history instead of becoming the prompt", () => {
+    const text = buildFreshSdkPayload([{ role: "user", content: "Read both" }, ...toolTurn], true).text
+    expect(text).toEndWith(
+      "[tool result call_b]\n(empty tool output)\n</prior_conversation>\n\nContinue from where the conversation above stopped.",
+    )
+  })
+
+  test("a delta of prompts stays plain", () => {
+    expect(
+      renderDelta([
+        { role: "user", content: "First" },
+        { role: "user", content: "Second" },
+      ]),
+    ).toBe("First\n\nSecond")
+  })
+})
+
 describe("Cursor runtime SDK bridge", () => {
   test("resumes parked run on image tool result without cancelling and reports final model-call-completed usage", async () => {
     await using dir = await tmpdir("cursor-runtime-")
@@ -582,6 +650,258 @@ describe("Cursor runtime SDK bridge", () => {
 
     expect(cancelled).toBe(1)
     expect(sendCalls).toBe(2)
+    runtime.dispose()
+  })
+})
+
+describe("Cursor runtime tool batches", () => {
+  test("runs a parallel call that missed the first batch once and keeps the same run", async () => {
+    await using dir = await tmpdir("cursor-batches-")
+    const late = Promise.withResolvers<void>()
+    const queued = Promise.withResolvers<void>()
+    const results: SDKCustomToolResult[] = []
+    let cancelled = 0
+    let sends = 0
+    const fakeSdk: CursorSdkModule = {
+      JsonlLocalAgentStore: class {},
+      Cursor: { models: { list: async () => [] } },
+      Agent: {
+        resume: async () => {
+          throw new Error("unexpected resume")
+        },
+        create: async () => ({
+          agentId: "agent-batches",
+          close() {},
+          async send(_message, options) {
+            sends++
+            const read = options!.local!.customTools!.read!
+            return {
+              async cancel() {
+                cancelled++
+              },
+              async *stream(): AsyncIterable<SDKMessage> {
+                const first = read.execute({ path: "a.ts" }, { toolCallId: "sdk-a" })
+                await late.promise
+                const second = read.execute({ path: "b.ts" }, { toolCallId: "sdk-b" })
+                queued.resolve()
+                results.push(await first, await second)
+                yield { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Done" }] } }
+              },
+            }
+          },
+        }),
+      },
+    }
+    const runtime = createRuntime({ loadSdk: async () => fakeSdk, cacheRoot: () => dir.path, toolBatchWindowMs: 0 })
+    const storage = memoryStorage()
+    const messages: OpenAIMessage[] = [{ role: "user", content: "Read both" }]
+    const step = async () =>
+      readSseChunks(
+        await runtime.handleSdkRequest({
+          sessionID: "ses_batches",
+          kind: "primary",
+          workspace: dir.path,
+          apiKey: "test-key",
+          modelSelection: { id: "composer-2.5" },
+          modelLabel: "composer-2.5",
+          body: { messages, tools: [{ type: "function", function: { name: "read" } }] },
+          signal: undefined,
+          storage,
+        }),
+      )
+    const answer = (chunks: Array<Record<string, unknown>>, content: string) => {
+      const id = firstToolCall(chunks)!.id
+      messages.push(
+        { role: "assistant", content: null, tool_calls: [{ id, function: { name: "read", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: id, content },
+      )
+    }
+
+    answer(await step(), "contents of a")
+    late.resolve()
+    await queued.promise
+    answer(await step(), "contents of b")
+    expect(firstToolCall(await step())).toBeUndefined()
+
+    expect(results).toEqual([
+      { content: [{ type: "text", text: "contents of a" }] },
+      { content: [{ type: "text", text: "contents of b" }] },
+    ])
+    expect(cancelled).toBe(0)
+    expect(sends).toBe(1)
+    runtime.dispose()
+  })
+})
+
+describe("Cursor runtime history", () => {
+  test("gives the compaction summary each tool call's name and arguments", async () => {
+    let sent: unknown
+    const fakeSdk: CursorSdkModule = {
+      JsonlLocalAgentStore: class {},
+      Cursor: { models: { list: async () => [] } },
+      Agent: {
+        resume: async () => {
+          throw new Error("unexpected resume")
+        },
+        create: async () => ({
+          agentId: "agent-summary",
+          close() {},
+          async send(message) {
+            sent = message
+            return { async cancel() {}, async *stream(): AsyncIterable<SDKMessage> {} }
+          },
+        }),
+      },
+    }
+    await readSseChunks(
+      await createRuntime({ loadSdk: async () => fakeSdk }).handleSdkRequest({
+        sessionID: "ses_summary",
+        kind: "compaction",
+        workspace: ".",
+        apiKey: "test-key",
+        modelSelection: { id: "composer-2.5" },
+        modelLabel: "composer-2.5",
+        body: {
+          messages: [
+            { role: "system", content: "Be brief." },
+            { role: "user", content: "List files" },
+            {
+              role: "assistant",
+              content: null,
+              tool_calls: [{ id: "call_ls", function: { name: "shell", arguments: '{"command":"ls"}' } }],
+            },
+            { role: "tool", tool_call_id: "call_ls", content: "README.md" },
+            { role: "user", content: "Summarize the conversation" },
+          ],
+        },
+        signal: undefined,
+        storage: memoryStorage(),
+      }),
+    )
+    expect(sent).toBe(
+      [
+        "Be brief.",
+        "[user]\nList files",
+        '[assistant called shell, call_ls]\n{"command":"ls"}',
+        "[tool result call_ls]\nREADME.md",
+        "[user]\nSummarize the conversation",
+      ].join("\n\n"),
+    )
+  })
+
+  test("labels the interrupted tool turn when the same agent continues after its run was cancelled", async () => {
+    await using dir = await tmpdir("cursor-catch-up-")
+    const sent: string[] = []
+    let created = 0
+    const fakeSdk: CursorSdkModule = {
+      JsonlLocalAgentStore: class {},
+      Cursor: { models: { list: async () => [] } },
+      Agent: {
+        resume: async () => {
+          throw new Error("unexpected resume")
+        },
+        create: async () => {
+          created++
+          return {
+            agentId: "agent-catch-up",
+            close() {},
+            async send(message, options) {
+              const turn = sent.push(typeof message === "string" ? message : message.text)
+              return {
+                async cancel() {},
+                async *stream(): AsyncIterable<SDKMessage> {
+                  if (turn === 2)
+                    await options?.local?.customTools?.read?.execute({ path: "a.ts" }, { toolCallId: "sdk-1" })
+                  yield {
+                    type: "assistant",
+                    message: { role: "assistant", content: [{ type: "text", text: "Ready" }] },
+                  }
+                },
+              }
+            },
+          }
+        },
+      },
+    }
+    const runtime = createRuntime({ loadSdk: async () => fakeSdk, cacheRoot: () => dir.path, toolBatchWindowMs: 0 })
+    const storage = memoryStorage()
+    const request = async (messages: OpenAIMessage[]) =>
+      readSseChunks(
+        await runtime.handleSdkRequest({
+          sessionID: "ses_catch_up",
+          kind: "primary",
+          workspace: dir.path,
+          apiKey: "test-key",
+          modelSelection: { id: "composer-2.5" },
+          modelLabel: "composer-2.5",
+          body: { messages, tools: [{ type: "function", function: { name: "read" } }] },
+          signal: undefined,
+          storage,
+        }),
+      )
+
+    const messages: OpenAIMessage[] = [{ role: "user", content: "Hi" }]
+    await request(messages)
+    messages.push({ role: "assistant", content: "Ready" }, { role: "user", content: "go" })
+    const call = firstToolCall(await request(messages))
+    runtime.cancelActiveRun("ses_catch_up")
+    messages.push(
+      {
+        role: "assistant",
+        content: "Reading",
+        tool_calls: [{ id: call!.id, function: { name: "read", arguments: '{"path":"a.ts"}' } }],
+      },
+      { role: "tool", tool_call_id: call!.id, content: "export const x = 1" },
+    )
+    await request(messages)
+
+    expect(created).toBe(1)
+    expect(sent).toEqual([
+      "Hi",
+      "go",
+      [
+        "<prior_conversation>\n[user]\ngo",
+        "[assistant]\nReading",
+        `[assistant called read, ${call!.id}]\n{"path":"a.ts"}`,
+        `[tool result ${call!.id}]\nexport const x = 1\n</prior_conversation>`,
+        "Continue from where the conversation above stopped.",
+      ].join("\n\n"),
+    ])
+    runtime.dispose()
+  })
+
+  // Windows cannot spawn a shebang script.
+  test.skipIf(process.platform === "win32")("passes long history whole to cursor-agent", async () => {
+    await using dir = await tmpdir("cursor-cli-")
+    const bin = path.join(dir.path, "cursor-agent")
+    await Bun.write(bin, `#!/bin/sh\ncat > "$0.prompt"\necho '{"type":"result","session_id":"cli-1"}'\n`)
+    await chmod(bin, 0o755)
+    const runtime = createRuntime({
+      loadSdk: async () => {
+        throw new Error("unexpected SDK load")
+      },
+    })
+    const long = `${"y".repeat(6_000)}END_OF_HISTORY`
+    await readSseChunks(
+      await runtime.handleCliFallbackRequest({
+        bin,
+        sessionID: "ses_cli",
+        agentName: "build",
+        kind: "primary",
+        workspace: dir.path,
+        requestedModel: "composer-2.5",
+        messages: [
+          { role: "user", content: long },
+          { role: "assistant", content: "Noted" },
+          { role: "user", content: "Next" },
+        ],
+        signal: undefined,
+        storage: memoryStorage(),
+      }),
+    )
+    expect(await Bun.file(`${bin}.prompt`).text()).toBe(
+      `<prior_conversation>\n[user]\n${long}\n\n[assistant]\nNoted\n</prior_conversation>\n\nNext`,
+    )
     runtime.dispose()
   })
 })

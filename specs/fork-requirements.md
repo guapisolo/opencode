@@ -24,9 +24,11 @@ Check `packages/core/src/plugin/provider.ts`, `packages/core/src/plugin/provider
 
 ## F02 Cursor tool continuation and usage
 
-[PR #1](https://github.com/guapisolo/opencode/pull/1). Associate synthetic attachments such as images and PDFs with their original tool calls and resume the waiting SDK request without restarting or looping. A genuine new prompt can interrupt it. Release resources when a session is deleted or the plugin unloads. Account for usage per model call without counting cumulative totals repeatedly across steps.
+[PR #1](https://github.com/guapisolo/opencode/pull/1). Associate synthetic attachments such as images and PDFs with their original tool calls and resume the waiting SDK request without restarting or looping. Parallel tool calls can reach the bridge in several batches. Run each call once and return its real result to the same request. A genuine new prompt can interrupt it. Release resources when a session is deleted or the plugin unloads. Account for usage per model call without counting cumulative totals repeatedly across steps.
 
-Check attachment matching, cancellation and usage events in `packages/core/src/plugin/provider/cursor/{protocol,runtime}.ts` and the media and multi-step cases in `packages/core/test/plugin/provider-cursor.test.ts`.
+When a request starts a new Cursor agent, including one that writes a compaction summary, or continues one after an interrupted run, send the full text of every message the agent has not seen. Never shorten it. Keep each tool call's name, arguments and ID with its result. Label roles so that assistant text and tool output never read as the user's prompt.
+
+Check attachment matching, cancellation, usage events and `renderMessages` in `packages/core/src/plugin/provider/cursor/{protocol,runtime}.ts` and the media, multi-step, tool batch and history cases in `packages/core/test/plugin/provider-cursor.test.ts`.
 
 ## F03 Independent projects under container directories
 
