@@ -348,7 +348,7 @@ mod lazy {
             .child(text(label).font(UI).color(p.text))
     }
 
-    fn placeholder_vertical(p: &Pal, divider: bool) -> El {
+    fn placeholder_vertical(s: &App, p: &Pal, divider: bool) -> El {
         let base = row()
             .key("pinned-area-status")
             .w_full()
@@ -375,7 +375,7 @@ mod lazy {
             .w_full()
             .child(bar);
         if !divider {
-            area = area.pb(super::super::section_head::GROUP_GAP);
+            area = area.pb(s.settings.new_navigation.spacing.section_gap());
         }
         area
     }
@@ -430,14 +430,14 @@ mod lazy {
     pub(super) fn vertical(s: &App, p: &Pal, divider: bool) -> Option<El> {
         match loaded() {
             Some(module) => (module.vertical)(s, p, divider),
-            None => Some(placeholder_vertical(p, divider)),
+            None => Some(placeholder_vertical(s, p, divider)),
         }
     }
 
     pub(super) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[&str]) -> Option<El> {
         match loaded() {
             Some(module) => (module.vertical_with_nav)(s, p, divider, nav_order),
-            None => Some(placeholder_vertical(p, divider)),
+            None => Some(placeholder_vertical(s, p, divider)),
         }
     }
 

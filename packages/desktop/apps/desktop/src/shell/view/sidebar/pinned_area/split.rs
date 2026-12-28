@@ -211,17 +211,17 @@ pub(super) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[&s
         .role("group")
         .label_static(t!("sidebar.recent.pinned"))
         .w_full()
-        .gap(3.0)
+        .gap(nav.spacing.row_gap())
         .transition(super::super::row_motion::fade(*s.appearance_state.reduced_motion).hold_layout())
         .child(head);
     if !divider {
-        area = area.pb(super::super::section_head::GROUP_GAP);
+        area = area.pb(nav.spacing.section_gap());
     }
     if !collapsed {
         let mut rows = col()
             .key("pinned-rows")
             .w_full()
-            .gap(3.0)
+            .gap(nav.spacing.row_gap())
             .motion(super::super::row_motion::GLIDE)
             .transition(super::super::row_motion::fold(*s.appearance_state.reduced_motion));
         for item in &items {
@@ -572,10 +572,11 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
         })
     });
 
-    let mut group_col = with_prefixed_key("pin-group-", &g.id, |k| col().key(k)).w_full().gap(3.0).child(header_row);
+    let gap = s.settings.new_navigation.spacing.row_gap();
+    let mut group_col = with_prefixed_key("pin-group-", &g.id, |k| col().key(k)).w_full().gap(gap).child(header_row);
     let visible = pins::visible_in_group(s, g);
     if !visible.is_empty() {
-        let mut sessions = col().key("sessions").w_full().pl(24.0).gap(3.0);
+        let mut sessions = col().key("sessions").w_full().pl(24.0).gap(gap);
         // Logical start rail (`inset-inline-start: 15.5px`), RTL-safe.
         sessions = sessions.child(el().key("rail").pin(Some(15.5), Some(2.0), None, Some(2.0)).w(1.0).radius(1.0).fill(p.border_muted).a11y_hidden());
         for r in visible {

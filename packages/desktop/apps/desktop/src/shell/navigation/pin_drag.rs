@@ -24,8 +24,6 @@ use crate::tabs::sections::sessions::Dragged;
 
 const MOUSE_SLOP: f32 = 4.0;
 const TOUCH_SLOP: f32 = 8.0;
-/// The gap between vertical pinned rows (`pinned_area.rs`) and list rows (`row.rs` `ROW_GAP`).
-const GAP: f32 = 3.0;
 
 pub(crate) static PIN_DRAG: Slot<PinDrag> = Slot::new();
 pub(crate) static PIN_LIVE: Slot<PinLive> = Slot::new();
@@ -98,7 +96,7 @@ impl PinDrag {
             return *dy;
         }
         let Some(i) = uids.iter().position(|u| u == uid) else { return 0.0 };
-        let step = slots[*from][1] + GAP;
+        let step = slots[*from][1];
         if *from < i && i <= *to {
             -step
         } else if *to <= i && i < *from {
@@ -121,7 +119,7 @@ impl PinDrag {
                 Effect::Redraw
             }
             (Self::Lifted { uid, uids, slots, from, .. }, Event::Hover { y }) => {
-                let to = slots.iter().position(|&[top, h]| y >= top - GAP / 2.0 && y < top + h + GAP / 2.0).unwrap_or(from);
+                let to = slots.iter().position(|&[top, h]| y >= top && y < top + h).unwrap_or(from);
                 *self = Self::Lifted { uid, uids, slots, from, to, dy: 0.0 };
                 Effect::Redraw
             }
@@ -434,5 +432,7 @@ fn lift_rows_from(s: &App, rows: Vec<(String, PinRef)>, keep: &[String]) -> Vec<
     let live = s.kernel.slots.untracked(&PIN_LIVE);
     let mut rects = live.rects.borrow_mut();
     rects.retain(|uid, _| keep.iter().any(|u| u == uid));
-    rows.into_iter().filter_map(|(uid, _)| rects.get(&uid).map(|r| (uid, [r[1], r[3]]))).collect()
+    // Include half of each adjacent gap in both the drop target and the reorder stride.
+    let spacing = s.settings.new_navigation.spacing;
+    rows.into_iter().filter_map(|(uid, _)| rects.get(&uid).map(|r| (uid, [r[1] - spacing.reach(), r[3] + spacing.row_gap()]))).collect()
 }

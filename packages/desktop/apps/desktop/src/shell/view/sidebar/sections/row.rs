@@ -41,8 +41,9 @@ pub(super) struct RowCtx<'a> {
     font_epoch: u64,
     locale_id: &'static str,
     hover_none: bool,
-    reduced_motion: bool,
-    virtual_band: bool,
+    pub(super) reduced_motion: bool,
+    pub(super) virtual_band: bool,
+    pub(super) spacing: sec::model::SidebarSpacing,
     show_hints: bool,
     sidebar_w: f32,
     touch_caps: Option<(u8, u8)>,
@@ -82,6 +83,7 @@ impl<'a> RowCtx<'a> {
             hover_none,
             reduced_motion,
             virtual_band,
+            spacing: s.settings.new_navigation.spacing,
             show_hints,
             sidebar_w,
             touch_caps,
@@ -726,12 +728,12 @@ fn build_tab_row(
             })
             .on_secondary_press(move |s: &mut App, press: PointerPress, tx: &mut Tx| super::menu::tab(s, &menu_uid, press, tx));
     }
-    let mut slot = super::look::tab_slot(slot_key, m.uid, row_h, place, ctx.reduced_motion, ctx.virtual_band, body)
+    let mut slot = super::look::tab_slot(slot_key, m.uid, row_h, place, ctx, body)
         .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
             sec::on_band_focus(s, &uid, &anchor, focused, tx);
         });
     if m.muted {
-        slot = super::super::pins::marked_slot(slot, muted_bell(p, row_h > super::ROW_H, super::REACH + super::ROW_H), m.raw_mark);
+        slot = super::super::pins::marked_slot(slot, muted_bell(p, row_h > super::ROW_H, ctx.spacing.reach() + super::ROW_H), m.raw_mark);
     }
     slot = if place.over { slot.raise() } else { slot };
     if hidden_by_preview {
@@ -779,7 +781,7 @@ pub(super) fn tab_row(
     let mut h = DefaultHasher::new();
     (
         (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.font_epoch, ctx.locale_id),
-        (ctx.hover_none, ctx.reduced_motion, ctx.virtual_band, ctx.show_hints, ctx.sidebar_w.to_bits(), touch_fit_count),
+        (ctx.hover_none, ctx.reduced_motion, ctx.virtual_band, ctx.spacing.row, ctx.show_hints, ctx.sidebar_w.to_bits(), touch_fit_count),
         (uid, t.server.as_str(), t.id.as_str(), meta.draft, index, meta.heard, place.bare, place.moved),
         (meta.active, meta.picked, meta.marked, meta.raw_mark, meta.muted, meta.has_draft, meta.shortcut, meta.face.title.as_str(), meta.face.dir, project_key),
         (&meta.line2, meta.act.as_ref().map(|(row, actions)| (row.activity, row.hideable, *actions))),

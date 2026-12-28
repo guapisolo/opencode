@@ -411,7 +411,7 @@ mod native {
                 ) {
                     (Some(iy), Some(base_y), Some([_, sy, _, sh])) if sh > 0.0 => {
                         let zoom = self.effective_zoom();
-                        let reach = sections::model::REACH;
+                        let reach = self.settings.new_navigation.spacing.reach();
                         (sy / zoom - reach..=(sy + sh) / zoom + reach).contains(&(base_y + iy))
                     }
                     _ => false,
@@ -593,7 +593,11 @@ mod native {
             let n = self.tabs.len();
             let Some(r) = self.window.strip.filter(|_| n > 0) else { return n };
             let vertical = self.tab_layout().has_sidebar();
-            let (from, span, most) = if vertical { (r[1], r[3], 31.0) } else { (r[0], r[2], 230.0) };
+            let (from, span, most) = if vertical {
+                (r[1], r[3], sections::model::ROW_H + self.settings.new_navigation.spacing.row_gap())
+            } else {
+                (r[0], r[2], 230.0)
+            };
             let pitch = (span / n as f32).min(most * self.effective_zoom()).max(1.0);
             let along = if vertical { at[1] } else { at[0] };
             (((along - from) / pitch).round().max(0.0) as usize).min(n)
