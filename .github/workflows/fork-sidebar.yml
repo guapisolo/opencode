@@ -1,0 +1,54 @@
+name: Fork sidebar
+
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  sidebar:
+    if: github.repository == 'guapisolo/opencode'
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      # A rebase can replace all fork commits. HEAD^ is not the previous dev.
+      - name: Check out previous dev
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.before }}
+          path: previous
+          persist-credentials: false
+
+      - name: Check out candidate
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          path: candidate
+          persist-credentials: false
+
+      - name: Build both stable Desktop bundles
+        shell: bash
+        env:
+          OPENCODE_RUNE_BUILD_CHANNEL: stable
+          OPENCODE_RUNE_PROFILE: release-quick
+          OPENCODE_RUNE_BUNDLE_CLI: "0"
+          OPENCODE_RUNE_KEEP_SYMBOLS: "1"
+        run: |
+          for revision in previous candidate; do
+            cd "$GITHUB_WORKSPACE/$revision/packages/desktop"
+            rustup toolchain install
+            OPENCODE_RUNE_VERSION=$(node -p 'require("../cli/package.json").version')
+            OPENCODE_RUNE_COMMIT=$(git rev-parse HEAD)
+            export OPENCODE_RUNE_VERSION OPENCODE_RUNE_COMMIT
+            echo "$revision: $OPENCODE_RUNE_VERSION at $OPENCODE_RUNE_COMMIT"
+            bash apps/desktop/scripts/build-app.sh "$RUNNER_TEMP/$revision"
+          done
+
+      - name: Check sidebar migration, restart and drag gestures
+        working-directory: candidate/packages/desktop
+        run: |
+          python3 -I ../../.github/scripts/check-fork-sidebar.py \
+            "$RUNNER_TEMP/previous/OpenCode.app" "$RUNNER_TEMP/candidate/OpenCode.app"

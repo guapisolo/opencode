@@ -16,6 +16,8 @@ Read the requirements from the frozen fork tip before replay. After build and ve
 
 Record `regression` separately. Set it only when the frozen fork provided the behavior and the candidate lost or broke it. Cite both versions. Keep existing gaps visible with their original verdict. Stop publication on an incomplete review, an invalid result or a confirmed regression. Build, verification and privacy checks remain mandatory.
 
+For F06–F08, run [the sidebar checks](../.github/scripts/check-fork-sidebar.py) on macOS before publishing a replay. The previous app imports synthetic profiles with `sidebarSections` both on and off. The candidate must preserve the saved choice, spacing, section order, folds and membership across upgrade, an unrelated preference change and restart. Exercise session and section drags separately. The [fork workflow](../.github/workflows/fork-sidebar.yml) repeats these checks on pull requests and pushes to `dev`, using the previous `dev` revision as the migration source even after a force push.
+
 ## F01 Cursor integration and model discovery
 
 [PR #1](https://github.com/guapisolo/opencode/pull/1). Local OpenCode supports Cursor with a stored key or a supported environment variable. Without a key, it can use an authenticated `cursor-agent`. Remote environments must not start local processes. Load the SDK on demand. Discover models dynamically, preserve reasoning, extended-context and fast variants, and pass the user's selection to the request.
