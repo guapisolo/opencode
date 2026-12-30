@@ -13,11 +13,12 @@ it.live("lists configured models filtered by type", () =>
       fs.writeFile(
         path.join(tmp.path, "opencode.json"),
         JSON.stringify({
+          compaction: { buffer: "20%" },
           providers: {
             custom: {
               package: "aisdk:@ai-sdk/openai-compatible",
               settings: { apiKey: "secret" },
-              models: { chat: {} },
+              models: { chat: { limit: { context: 1_048_576, input: 500_000 } } },
             },
           },
         }),
@@ -38,8 +39,11 @@ it.live("lists configured models filtered by type", () =>
     const body: unknown = yield* Effect.promise(() => response.json())
     if (!isRecord(body) || !Array.isArray(body["data"])) throw new Error("Expected a model list response")
     expect(
-      body["data"].some((model) => isRecord(model) && model["providerID"] === "custom" && model["id"] === "chat"),
-    ).toBeTrue()
+      body["data"].find((model) => isRecord(model) && model["providerID"] === "custom" && model["id"] === "chat"),
+    ).toMatchObject({
+      limit: { context: 1_048_576, input: 500_000 },
+      experimental: { compactionTrigger: 400_000 },
+    })
 
     url.searchParams.set("types", "image")
     const images = yield* Effect.promise(() => server.fetch(url))

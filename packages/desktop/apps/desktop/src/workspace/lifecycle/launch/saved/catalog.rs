@@ -361,6 +361,9 @@ pub(crate) fn save(s: &App) {
             if let Some(id) = m.default_variant() {
                 v["experimental"] = json!({ "defaultVariant": id });
             }
+            if let Some(trigger) = catalog.limits.compaction_trigger(&m.key) {
+                v["experimental"]["compactionTrigger"] = json!(trigger);
+            }
             if let Some(context) = catalog.limits.get(&m.key) {
                 v["limit"] = json!({ "context": context });
             }

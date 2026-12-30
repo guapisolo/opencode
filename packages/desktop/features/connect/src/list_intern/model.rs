@@ -44,6 +44,7 @@ pub(crate) struct RawModel<'a> {
     pub(crate) name: Option<Cow<'a, str>>,
     pub(crate) family: Option<Cow<'a, str>>,
     pub(crate) context: Option<u64>,
+    pub(crate) compaction_trigger: Option<u64>,
     pub(crate) released: Option<Number>,
     pub(crate) cost: Option<RawCost>,
     pub(crate) tools: bool,
@@ -58,7 +59,7 @@ impl Default for RawModel<'_> {
     fn default() -> Self {
         Self {
             enabled: true, deprecated: false, id: None, provider_id: None, provider: None,
-            name: None, family: None, context: None, released: None, cost: None,
+            name: None, family: None, context: None, compaction_trigger: None, released: None, cost: None,
             tools: false, inputs: ModelInputs::EMPTY, package: None, variants: Vec::new(), speed: None, promotion: None,
         }
     }
@@ -125,12 +126,15 @@ fn write_raw_limit_cost(m: &mut ObjWriter<'_>, context: Option<u64>, cost: Optio
     })
 }
 
-fn write_raw_experimental(m: &mut ObjWriter<'_>, speed: Option<&RawSpeed<'_>>, promo: Option<&RawPromotion<'_>>) -> JsonResult {
-    if speed.is_none() && promo.is_none() {
+fn write_raw_experimental(m: &mut ObjWriter<'_>, raw: &RawModel<'_>) -> JsonResult {
+    if raw.speed.is_none() && raw.promotion.is_none() && raw.compaction_trigger.is_none() {
         return Ok(());
     }
     m.obj("experimental", |em| {
-        if let Some(sp) = speed {
+        if let Some(trigger) = raw.compaction_trigger {
+            em.u64("compactionTrigger", trigger)?;
+        }
+        if let Some(sp) = &raw.speed {
             em.obj("speed", |sm| {
                 sm.str("base", sp.base.as_ref())?;
                 sm.str("id", sp.id.as_ref())?;
@@ -138,7 +142,7 @@ fn write_raw_experimental(m: &mut ObjWriter<'_>, speed: Option<&RawSpeed<'_>>, p
                 Ok(())
             })?;
         }
-        if let Some(pr) = promo {
+        if let Some(pr) = &raw.promotion {
             em.obj("promotion", |pm| {
                 pm.number("factor", &pr.factor)?;
                 pm.str("until", pr.until.as_ref())
@@ -153,7 +157,9 @@ pub(crate) fn write_slim_model_item(arr: &mut ArrWriter<'_>, raw: &RawModel<'_>)
     let family = raw.family.as_deref().filter(|s| !s.is_empty());
     if !raw.enabled || raw.deprecated {
         let Some(id) = raw.id.as_deref() else { return Ok(()) };
-        if raw.context.is_none() && raw.cost.is_none() && family.is_none() && raw.speed.is_none() && raw.promotion.is_none() {
+        if raw.context.is_none() && raw.compaction_trigger.is_none() && raw.cost.is_none()
+            && family.is_none() && raw.speed.is_none() && raw.promotion.is_none()
+        {
             return Ok(());
         }
         return arr.item(|buf| {
@@ -164,7 +170,7 @@ pub(crate) fn write_slim_model_item(arr: &mut ArrWriter<'_>, raw: &RawModel<'_>)
                 if !raw.enabled { m.bool("enabled", false); }
                 if raw.deprecated { m.str("status", "deprecated")?; }
                 write_raw_limit_cost(m, raw.context, raw.cost.as_ref())?;
-                write_raw_experimental(m, raw.speed.as_ref(), raw.promotion.as_ref())
+                write_raw_experimental(m, raw)
             })
         });
     }
@@ -191,7 +197,7 @@ pub(crate) fn write_slim_model_item(arr: &mut ArrWriter<'_>, raw: &RawModel<'_>)
             if !raw.variants.is_empty() {
                 m.field("variants", |vbuf| write_arr(vbuf, |va| raw.variants.iter().try_for_each(|s| va.str(s))))?;
             }
-            write_raw_experimental(m, raw.speed.as_ref(), raw.promotion.as_ref())
+            write_raw_experimental(m, raw)
         })
     })
 }
@@ -234,6 +240,7 @@ pub(super) fn write_slim_models(raw: &Value, out: &mut Vec<u8>) -> JsonResult {
             name: v["name"].as_str().map(Cow::Borrowed),
             family: v["family"].as_str().map(Cow::Borrowed),
             context: v["limit"]["context"].as_u64(),
+            compaction_trigger: v["experimental"]["compactionTrigger"].as_u64(),
             released: v["time"]["released"].as_number().cloned(),
             cost: cost_from_value(&v["cost"]),
             tools: caps["tools"].as_bool().unwrap_or(false),

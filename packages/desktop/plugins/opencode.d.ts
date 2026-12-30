@@ -8097,6 +8097,8 @@ interface ModelInfo {
     modelName?: string;
     /** Its context window in tokens. */
     contextLimit?: number;
+    /** The token threshold for automatic compaction at this location, when enabled and known. */
+    compactionTrigger?: number;
     /** Its output limit in tokens. */
     outputLimit?: number;
     /** Any of its token prices is above zero. */

@@ -101,7 +101,9 @@ fn context_usage(s: &App, info: &SessionInfo, t: Option<&Transcript>) -> Context
                 .saturating_add(k.cache_write);
             let percent = match (usage_provider_id, usage_model_id) {
                 (Some(prov), Some(model)) => {
-                    with_colon_key(prov, model, |key| catalog.limits.get(key).copied())
+                    with_colon_key(prov, model, |key| {
+                        catalog.limits.compaction_trigger(key).or_else(|| catalog.limits.get(key).copied())
+                    })
                         .filter(|&limit| limit > 0)
                         .map(|limit| {
                             ((total as f64 / limit as f64) * 100.0).round().clamp(0.0, 100.0) as u32

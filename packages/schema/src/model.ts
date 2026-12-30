@@ -186,6 +186,8 @@ export const Info = Schema.Struct({
     promotion: Promotion.pipe(optional),
     /** The provider's default effort, when it names one of this model's variants. */
     defaultVariant: VariantID.pipe(optional),
+    /** Token threshold for automatic compaction at this location, when enabled and known. */
+    compactionTrigger: Schema.Int.pipe(optional),
   }).pipe(optional),
   time: Schema.Struct({
     released: Schema.Finite,

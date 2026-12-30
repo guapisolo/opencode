@@ -13,9 +13,9 @@ function usageStats(env, s, unmeasured) {
     let modelInfo = null;
     if (u && s.usageProviderId && s.usageModelId) {
         modelInfo = env.Models.Get(s.usageProviderId, s.usageModelId);
-        const limit = modelInfo.contextLimit;
+        const limit = modelInfo.compactionTrigger ?? modelInfo.contextLimit;
         if (limit != null && limit > 0) {
-            percent = Math.round((total / limit) * 100);
+            percent = Math.min(100, Math.round((total / limit) * 100));
         }
     }
     return { total, percent, modelInfo };

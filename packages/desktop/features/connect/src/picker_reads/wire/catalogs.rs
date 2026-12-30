@@ -243,9 +243,10 @@ impl<'a> JsonScanner<'a> {
                         })?;
                     }
                     "experimental" => {
-                        (exp_speed, exp_promo) = (None, None);
+                        (exp_speed, exp_promo, m.compaction_trigger) = (None, None, None);
                         sc.read_opt_object(fd, |sc, ek, ed| {
                             match ek {
+                                "compactionTrigger" => m.compaction_trigger = sc.read_opt_u64(ed)?,
                                 "speed" => exp_speed = sc.read_opt_speed(ed)?,
                                 "promotion" => exp_promo = sc.read_opt_promotion(ed)?,
                                 _ => sc.skip_value(ed)?,

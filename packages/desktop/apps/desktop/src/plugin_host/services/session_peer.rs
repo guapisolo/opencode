@@ -628,6 +628,7 @@ fn model_version_with_key(app: &App, provider: &str, model: &str, key: &str) -> 
         p.models.find_first_ref(provider, model).map(|m| &m.name),
         p.providers.get(provider),
         p.limits.get(key),
+        p.limits.compaction_trigger(key),
         p.paid.contains(key),
     ))
 }
@@ -666,6 +667,7 @@ impl models_binding::Service for ModelsHost {
                             provider_name,
                             model_name: listed.map(|m| m.name.to_string()),
                             context_limit: p.limits.get(key).map(|&l| l as i64),
+                            compaction_trigger: p.limits.compaction_trigger(key).map(|n| n as i64),
                             output_limit: None,
                             paid: Some(p.paid.contains(key)),
                         })
