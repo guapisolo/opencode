@@ -67,3 +67,9 @@ Under `packages/desktop/apps/desktop/src/shell/`, trace the drag payload, target
 In **Settings → Preferences**, users can set **Sidebar section spacing** (0–32 pt, default 18) and **Sidebar session spacing** (0–12 pt, default 3) independently in whole points. Both settings persist across launches and apply to Recent and Manual, including vertical pins. The session gap also separates a header from its first row. Changing either gap must keep scrolling, drag previews and drop targets aligned with the visible rows.
 
 Under `packages/desktop/`, check `features/settings/src/{new_navigation,pages/sidebar_nav}.rs` for `settings.v3` navigation keys `sectionGap` and `rowGap`, `crates/opencode-runtime/src/sections/{model,drag}.rs` for shared geometry, and `apps/desktop/src/shell/{navigation,view/sidebar}` for rendering. Compare defaults, zero gaps and a section gap smaller than the session gap in both sorts.
+
+## F09 Context rings show progress toward automatic compaction
+
+The session header, its compact menu and the Context tab label use the automatic compaction threshold for the model that reported the latest usage. Show at most 100%. When automatic compaction is off or the server supplies no threshold, use the model's context window as before. Keep the token count and cost intact. The model picker still shows the full context window, and the detailed Context panel still shows usage against the input window with a separate compaction marker.
+
+Trace `autoTrigger` in `packages/core/src/session/compaction.ts` through `packages/server/src/handlers/model.ts` and `packages/server/test/model.test.ts`. Under `packages/desktop/`, check `crates/opencode-pickers/src/parse_stream.rs`, `apps/desktop/src/shell/view/header/plugins/context.rs` and `plugins/context/indicator.js`. With 500k input, 1M context and the default buffer, 396k should show 93% of 425k. With a 20% buffer it should show 99% of 400k.

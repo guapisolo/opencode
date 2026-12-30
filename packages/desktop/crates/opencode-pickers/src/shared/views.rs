@@ -233,6 +233,10 @@ impl SharedModelLimits {
     pub fn get<Q: ?Sized + AsRef<str>>(&self, key: &Q) -> Option<&u64> {
         self.0.meta_for(key.as_ref()).and_then(|m| (m.flags & META_HAS_LIMIT != 0).then_some(&m.context_limit))
     }
+
+    pub fn compaction_trigger(&self, key: &str) -> Option<u64> {
+        Some(self.0.meta_for(key)?.compaction_trigger?.get())
+    }
 }
 
 /// Zero-map view of per-model input token prices backed by the shared [`SharedModels`] `Arc`.

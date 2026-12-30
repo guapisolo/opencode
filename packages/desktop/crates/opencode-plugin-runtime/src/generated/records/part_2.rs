@@ -211,6 +211,7 @@ pub mod model_info {
     pub const KEY_PROVIDER_NAME: Key = Key::new("providerName");
     pub const KEY_MODEL_NAME: Key = Key::new("modelName");
     pub const KEY_CONTEXT_LIMIT: Key = Key::new("contextLimit");
+    pub const KEY_COMPACTION_TRIGGER: Key = Key::new("compactionTrigger");
     pub const KEY_OUTPUT_LIMIT: Key = Key::new("outputLimit");
     pub const KEY_PAID: Key = Key::new("paid");
 }
@@ -220,12 +221,14 @@ impl EncodeVal for spec::ModelInfo {
         let v_provider_name = self.provider_name.map(|v| v.encode_val(ctx));
         let v_model_name = self.model_name.map(|v| v.encode_val(ctx));
         let v_context_limit = self.context_limit.map(|v| v.encode_val(ctx));
+        let v_compaction_trigger = self.compaction_trigger.map(|v| v.encode_val(ctx));
         let v_output_limit = self.output_limit.map(|v| v.encode_val(ctx));
         let v_paid = self.paid.map(|v| v.encode_val(ctx));
-        record(ctx, 5, |out| {
+        record(ctx, 6, |out| {
             if let Some(v) = v_provider_name { out.key_val(model_info::KEY_PROVIDER_NAME, v); }
             if let Some(v) = v_model_name { out.key_val(model_info::KEY_MODEL_NAME, v); }
             if let Some(v) = v_context_limit { out.key_val(model_info::KEY_CONTEXT_LIMIT, v); }
+            if let Some(v) = v_compaction_trigger { out.key_val(model_info::KEY_COMPACTION_TRIGGER, v); }
             if let Some(v) = v_output_limit { out.key_val(model_info::KEY_OUTPUT_LIMIT, v); }
             if let Some(v) = v_paid { out.key_val(model_info::KEY_PAID, v); }
         })
@@ -422,26 +425,5 @@ impl EncodeData for spec::ProcessOutput {
         if let Some(v) = self.error { out.insert(process_output::KEY_ERROR.as_str().to_owned(), v.encode_data()); }
         out.insert(process_output::KEY_TIMED_OUT.as_str().to_owned(), self.timed_out.encode_data());
         Data::Map(out)
-    }
-}
-
-/// Static property keys for `QrCode` (zero dynamic key interning).
-pub mod qr_code {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_SIZE: Key = Key::new("size");
-    pub const KEY_MODULES: Key = Key::new("modules");
-    pub const KEY_ICON: Key = Key::new("icon");
-}
-
-impl EncodeVal for spec::QrCode {
-    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_size = self.size.encode_val(ctx);
-        let v_modules = self.modules.encode_val(ctx);
-        let v_icon = self.icon.encode_val(ctx);
-        record(ctx, 3, |out| {
-            out.key_val(qr_code::KEY_SIZE, v_size);
-            out.key_val(qr_code::KEY_MODULES, v_modules);
-            out.key_val(qr_code::KEY_ICON, v_icon);
-        })
     }
 }

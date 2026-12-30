@@ -68,6 +68,7 @@ export type Outcome =
   | { readonly status: "failed"; readonly error: SessionError.Error }
 
 export interface Interface extends State.Transformable<Editor> {
+  readonly autoTrigger: (limit: Model.Info["limit"]) => number | undefined
   readonly compact: (trigger: Trigger) => Effect.Effect<Outcome>
   /**
    * Starts a background summary when the context nears the threshold. Never waits for it. Loads `context` only when
@@ -1002,6 +1003,12 @@ export const layer = Layer.effect(
     return Service.of({
       transform: state.transform,
       reload: state.reload,
+      autoTrigger: (limit) => {
+        const settings = state.get()
+        if (!settings.auto) return
+        const ceiling = calculateCeiling(limit, settings.buffer)
+        return Number.isFinite(ceiling) ? ceiling : undefined
+      },
       // A manual compaction settles through its `/compact` inbox item, which the runner owns.
       compact: (trigger) =>
         compact(trigger).pipe(

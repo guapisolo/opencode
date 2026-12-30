@@ -5887,6 +5887,8 @@ pub struct ModelInfoExperimental {
     pub promotion: Option<ModelPromotion>,
     #[serde(rename = "defaultVariant", default, skip_serializing_if = "Option::is_none")]
     pub default_variant: Option<String>,
+    #[serde(rename = "compactionTrigger", default, skip_serializing_if = "Option::is_none")]
+    pub compaction_trigger: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

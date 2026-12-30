@@ -472,9 +472,15 @@ map_visitor!('de, WirePromotionObj, WirePromotionObj(None), |map| {
 });
 
 #[derive(Default)]
-struct WireExperimental { default_variant: Option<String>, speed: Option<Option<ModelSpeed>>, promotion: Option<Option<ModelPromotion>> }
+struct WireExperimental {
+    default_variant: Option<String>,
+    compaction_trigger: Option<u64>,
+    speed: Option<Option<ModelSpeed>>,
+    promotion: Option<Option<ModelPromotion>>,
+}
 map_fields!('de, WireExperimental, |map, out| {
     "defaultVariant" => out.default_variant = map.next_value::<Atom<'de>>()?.into_string(),
+    "compactionTrigger" => out.compaction_trigger = map.next_value::<Atom<'de>>()?.as_u64(),
     "speed" => out.speed = map.next_value::<WireSpeedObj>()?.0,
     "promotion" => out.promotion = map.next_value::<WirePromotionObj>()?.0,
 });
@@ -495,6 +501,7 @@ struct WireModel {
     package: Option<String>,
     cost: WireCost,
     context_limit: Option<u64>,
+    compaction_trigger: Option<u64>,
     exp_speed: Option<Option<ModelSpeed>>,
     top_speed: Option<Option<ModelSpeed>>,
     exp_promotion: Option<Option<ModelPromotion>>,
@@ -534,6 +541,7 @@ impl<'de> de::DeserializeSeed<'de> for WireModelSeed {
                         "experimental" => {
                             let exp = map.next_value::<WireExperimental>()?;
                             m.default_variant = exp.default_variant;
+                            m.compaction_trigger = exp.compaction_trigger;
                             m.exp_speed = exp.speed;
                             m.exp_promotion = exp.promotion;
                         }
@@ -680,12 +688,18 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
 
             if let Some(id) = entry.id.as_deref() {
                 let meta_provider = entry.provider_id.as_deref().or(entry.provider_fallback.as_deref()).unwrap_or("");
-                if entry.context_limit.is_some() || entry.cost.input.is_some() || entry.cost.paid {
+                if entry.context_limit.is_some() || entry.compaction_trigger.is_some() || entry.cost.input.is_some() || entry.cost.paid {
                     let target = match listed_idx {
                         Some(idx) if models[idx].provider() == meta_provider => StreamedMetaTarget::Listed(idx),
                         _ => StreamedMetaTarget::Extra(format!("{meta_provider}:{id}").into_boxed_str()),
                     };
-                    meta_updates.push(StreamedModelMeta { target, limit: entry.context_limit, input_cost: entry.cost.input, is_paid: entry.cost.paid });
+                    meta_updates.push(StreamedModelMeta {
+                        target,
+                        limit: entry.context_limit,
+                        compaction_trigger: entry.compaction_trigger,
+                        input_cost: entry.cost.input,
+                        is_paid: entry.cost.paid,
+                    });
                 }
                 if speed.is_some() || promotion.is_some() || family_arc.is_some() {
                     let key: Box<str> = format!("{meta_provider}:{id}").into_boxed_str();

@@ -3495,6 +3495,7 @@ A model as the server's catalog names it.
 | `providerName` | `string \| undefined` | The provider's name. `null \| undefined` when the catalog does not list the provider. |
 | `modelName` | `string \| undefined` | The model's name. `null \| undefined` when the catalog does not list it. |
 | `contextLimit` | `number \| undefined` | Its context window in tokens. |
+| `compactionTrigger` | `number \| undefined` | The token threshold for automatic compaction at this location, when enabled and known. |
 | `outputLimit` | `number \| undefined` | Its output limit in tokens. |
 | `paid` | `boolean \| undefined` | Any of its token prices is above zero. |
 

@@ -1525,6 +1525,7 @@
       { "name": "providerName", "type": "string?", "doc": "The provider's name. `null | undefined` when the catalog does not list the provider." },
       { "name": "modelName", "type": "string?", "doc": "The model's name. `null | undefined` when the catalog does not list it." },
       { "name": "contextLimit", "type": "integer?", "doc": "Its context window in tokens." },
+      { "name": "compactionTrigger", "type": "integer?", "doc": "The token threshold for automatic compaction at this location, when enabled and known." },
       { "name": "outputLimit", "type": "integer?", "doc": "Its output limit in tokens." },
       { "name": "paid", "type": "boolean?", "doc": "Any of its token prices is above zero." }
     ] },

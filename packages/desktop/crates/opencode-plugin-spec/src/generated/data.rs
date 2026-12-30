@@ -181,12 +181,14 @@ pub struct ModelInfo {
     pub model_name: Option<String>,
     /// Its context window in tokens.
     pub context_limit: Option<i64>,
+    /// The token threshold for automatic compaction at this location, when enabled and known.
+    pub compaction_trigger: Option<i64>,
     /// Its output limit in tokens.
     pub output_limit: Option<i64>,
     /// Any of its token prices is above zero.
     pub paid: Option<bool>,
 }
-impl_record!(ModelInfo, ["providerName", "modelName", "contextLimit", "outputLimit", "paid"], [], []);
+impl_record!(ModelInfo, ["providerName", "modelName", "contextLimit", "compactionTrigger", "outputLimit", "paid"], [], []);
 
 /// An entry in the host's model catalog (`Models.List`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
