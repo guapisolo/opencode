@@ -30,7 +30,8 @@ export type Editor = {
 }
 
 export interface Interface extends State.Transformable<Editor> {
-  readonly truncate: (result: Result) => Effect.Effect<Result>
+  /** `limits` replaces the configured ones, for a provider that accepts less. */
+  readonly truncate: (result: Result, limits?: Partial<Limits>) => Effect.Effect<Result>
   /** Writes bytes the model cannot receive inline to a retained file and returns its path. */
   readonly save: (bytes: Uint8Array, extension: string) => Effect.Effect<string>
   readonly cleanup: () => Effect.Effect<void>
@@ -41,8 +42,8 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/To
 export const textOf = (content: ReadonlyArray<Tool.Content>) =>
   content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
 
-export const truncateText = Effect.fnUntraced(function* (output: Interface, text: string) {
-  const bounded = yield* output.truncate({ content: [{ type: "text", text }] })
+export const truncateText = Effect.fnUntraced(function* (output: Interface, text: string, limits?: Partial<Limits>) {
+  const bounded = yield* output.truncate({ content: [{ type: "text", text }] }, limits)
   return textOf(bounded.content)
 })
 
@@ -106,7 +107,7 @@ const layer = Layer.effect(
       }
     })
 
-    const truncate = Effect.fnUntraced(function* (result: Result) {
+    const truncate = Effect.fnUntraced(function* (result: Result, override?: Partial<Limits>) {
       if (result.metadata?.truncated !== undefined) return result
       const content = result.content
       // A line break joins text parts unless the text before already ends in one.
@@ -119,7 +120,7 @@ const layer = Layer.effect(
               : `${joined}\n${item.text}`,
         "",
       )
-      const limits = state.get()
+      const limits = { ...state.get(), ...override }
       const totalLines = countLines(text)
       if (totalLines <= limits.maxLines && Buffer.byteLength(text, "utf-8") <= limits.maxBytes)
         return { ...result, metadata: { ...result.metadata, truncated: false } }

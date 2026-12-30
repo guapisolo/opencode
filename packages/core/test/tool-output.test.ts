@@ -58,6 +58,22 @@ describe("ToolOutput", () => {
     ),
   )
 
+  it.live("cuts to the caller's limits instead of the configured ones", () =>
+    withStore(
+      (service, fs) =>
+        Effect.gen(function* () {
+          const full = Array.from({ length: 100 }, (_, index) => `line ${index + 1}`).join("\n")
+          const shown = yield* ToolOutput.truncateText(service, full, { maxLines: Infinity, maxBytes: 200 })
+          const [start, note, end] = shown.split("\n\n")
+          expect(Buffer.byteLength(start + end)).toBeWithin(150, 201)
+          expect(full.startsWith(start) && full.endsWith(end)).toBe(true)
+          const saved = /full output saved to (.+)\]$/.exec(note)?.[1]
+          expect(yield* fs.readFileString(saved!)).toBe(full)
+        }),
+      { maxLines: 10, maxBytes: 100_000 },
+    ),
+  )
+
   it.live("keeps the preview when the full output cannot be saved", () =>
     withStore(
       (service, fs, root) =>

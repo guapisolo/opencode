@@ -14,6 +14,7 @@ import { CursorPlugin, ID, make, type CursorPluginDeps } from "@opencode/core/pl
 import {
   buildFreshSdkPayload,
   buildToolResultContents,
+  fitToolResult,
   matchTrailingToolTurn,
   renderDelta,
   resolveFinalStepUsage,
@@ -21,7 +22,11 @@ import {
   toTokenUsageFromModelCall,
   type OpenAIMessage,
 } from "@opencode/core/plugin/provider/cursor/protocol"
-import { createRuntime, type CursorStorage } from "@opencode/core/plugin/provider/cursor/runtime"
+import {
+  createRuntime,
+  type CursorRuntimeDeps,
+  type CursorStorage,
+} from "@opencode/core/plugin/provider/cursor/runtime"
 import type {
   CursorSdkModule,
   InteractionUpdate,
@@ -41,6 +46,15 @@ const it = testEffect(PluginTestLayer)
 
 const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 const PNG_DATA_URL = `data:image/png;base64,${PNG_BASE64}`
+
+function makeRuntime(deps: Omit<CursorRuntimeDeps, "truncateToolOutput"> & Partial<CursorRuntimeDeps>) {
+  return createRuntime({
+    truncateToolOutput: async () => {
+      throw new Error("unexpected cut")
+    },
+    ...deps,
+  })
+}
 
 function memoryStorage(): CursorStorage {
   const map = new Map<string, unknown>()
@@ -341,6 +355,33 @@ describe("Cursor trailing tool-turn matching (image attachments)", () => {
   })
 })
 
+describe("Cursor tool result size", () => {
+  const image = { type: "image" as const, data: PNG_BASE64, mimeType: "image/png" }
+
+  test("leaves a result of 40,000 bytes alone", async () => {
+    const content = [{ type: "text" as const, text: "x".repeat(40_000) }, image]
+    const fitted = await fitToolResult(content, async () => {
+      throw new Error("unexpected cut")
+    })
+    expect(fitted).toBe(content)
+  })
+
+  test("cuts all text of a longer result as one and keeps its images", async () => {
+    // 3 bytes per character, so only the byte count is over the limit.
+    const output = "好".repeat(13_330)
+    const cuts: Array<{ text: string; maxBytes: number }> = []
+    const fitted = await fitToolResult(
+      [{ type: "text", text: output }, image, { type: "text", text: "<system-update>" }],
+      async (text, maxBytes) => {
+        cuts.push({ text, maxBytes })
+        return "CUT"
+      },
+    )
+    expect(cuts).toEqual([{ text: `${output}\n\n<system-update>`, maxBytes: 39_000 }])
+    expect(fitted).toEqual([{ type: "text", text: "CUT" }, image])
+  })
+})
+
 describe("Cursor history rendering", () => {
   const checkpoint = `<conversation-checkpoint>\n${"s".repeat(9_000)}\nEND_OF_CHECKPOINT\n</conversation-checkpoint>`
   const toolTurn: OpenAIMessage[] = [
@@ -382,10 +423,44 @@ describe("Cursor history rendering", () => {
         `[tool result call_a]\n${"x".repeat(6_000)}END_OF_A`,
         "[tool result call_b]\n(empty tool output)",
         "[assistant]\nBoth done.\n</prior_conversation>",
-        "Next",
+        "Next\n[Attached image 1]",
       ].join("\n\n"),
     )
     expect(payload.images).toEqual([{ data: PNG_BASE64, mimeType: "image/png" }])
+  })
+
+  test("a rebuilt agent gets the images of earlier tool results, which never become the prompt", () => {
+    const shot = (id: string, data: string): OpenAIMessage[] => [
+      { role: "assistant", content: null, tool_calls: [{ id, function: { name: "read", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: id, content: `Image read successfully: ${id}.png` },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: `${id}.png` },
+          { type: "image_url", image_url: { url: `data:image/png;base64,${data}` } },
+        ],
+      },
+    ]
+    const payload = buildFreshSdkPayload(
+      [{ role: "user", content: "Compare them" }, ...shot("old", "b2xk"), ...shot("new", "bmV3")],
+      false,
+    )
+    expect(payload.text).toBe(
+      [
+        "<prior_conversation>\n[user]\nCompare them",
+        "[assistant called read, old]\n{}",
+        "[tool result old]\nImage read successfully: old.png",
+        "[tool attachments]\nold.png\n[Attached image 1]",
+        "[assistant called read, new]\n{}",
+        "[tool result new]\nImage read successfully: new.png",
+        "[tool attachments]\nnew.png\n[Attached image 2]\n</prior_conversation>",
+        "Continue from where the conversation above stopped.",
+      ].join("\n\n"),
+    )
+    expect(payload.images).toEqual([
+      { data: "b2xk", mimeType: "image/png" },
+      { data: "bmV3", mimeType: "image/png" },
+    ])
   })
 
   test("a trailing tool result stays in the history instead of becoming the prompt", () => {
@@ -478,7 +553,7 @@ describe("Cursor runtime SDK bridge", () => {
       },
     }
 
-    const runtime = createRuntime({
+    const runtime = makeRuntime({
       loadSdk: async () => fakeSdk,
       cacheRoot: () => dir.path,
       toolBatchWindowMs: 0,
@@ -606,7 +681,7 @@ describe("Cursor runtime SDK bridge", () => {
       },
     }
 
-    const runtime = createRuntime({
+    const runtime = makeRuntime({
       loadSdk: async () => fakeSdk,
       cacheRoot: () => dir.path,
       toolBatchWindowMs: 0,
@@ -655,7 +730,7 @@ describe("Cursor runtime SDK bridge", () => {
 })
 
 describe("Cursor runtime tool batches", () => {
-  test("runs a parallel call that missed the first batch once and keeps the same run", async () => {
+  test("runs a parallel call that missed the first batch once, cuts a long result and keeps the same run", async () => {
     await using dir = await tmpdir("cursor-batches-")
     const late = Promise.withResolvers<void>()
     const queued = Promise.withResolvers<void>()
@@ -692,7 +767,12 @@ describe("Cursor runtime tool batches", () => {
         }),
       },
     }
-    const runtime = createRuntime({ loadSdk: async () => fakeSdk, cacheRoot: () => dir.path, toolBatchWindowMs: 0 })
+    const runtime = makeRuntime({
+      loadSdk: async () => fakeSdk,
+      truncateToolOutput: async (text, maxBytes) => `${text.slice(0, 5)} cut to ${maxBytes}`,
+      cacheRoot: () => dir.path,
+      toolBatchWindowMs: 0,
+    })
     const storage = memoryStorage()
     const messages: OpenAIMessage[] = [{ role: "user", content: "Read both" }]
     const step = async () =>
@@ -720,12 +800,12 @@ describe("Cursor runtime tool batches", () => {
     answer(await step(), "contents of a")
     late.resolve()
     await queued.promise
-    answer(await step(), "contents of b")
+    answer(await step(), "b".repeat(45_000))
     expect(firstToolCall(await step())).toBeUndefined()
 
     expect(results).toEqual([
       { content: [{ type: "text", text: "contents of a" }] },
-      { content: [{ type: "text", text: "contents of b" }] },
+      { content: [{ type: "text", text: "bbbbb cut to 39000" }] },
     ])
     expect(cancelled).toBe(0)
     expect(sends).toBe(1)
@@ -733,8 +813,152 @@ describe("Cursor runtime tool batches", () => {
   })
 })
 
+describe("Cursor agent reuse", () => {
+  // A prompt ending in "read" calls the tool and waits, one ending in "overflow" makes Cursor summarize the agent.
+  function fakeCursor(root: string) {
+    const sent: Array<{ agent: string; model?: string; text: string }> = []
+    const agent = (agentId: string): SDKAgent => ({
+      agentId,
+      close() {},
+      async send(message, options) {
+        const text = typeof message === "string" ? message : message.text
+        sent.push({ agent: agentId, model: options?.model?.id, text })
+        return {
+          async cancel() {},
+          async *stream(): AsyncIterable<SDKMessage> {
+            if (text.endsWith("overflow")) yield { type: "summary", status: "completed" }
+            if (text.endsWith("read")) await options?.local?.customTools?.read?.execute({}, {})
+            yield { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Ready" }] } }
+          },
+        }
+      },
+    })
+    let created = 0
+    const runtime = makeRuntime({
+      loadSdk: async () => ({
+        JsonlLocalAgentStore: class {},
+        Cursor: { models: { list: async () => [] } },
+        Agent: { create: async () => agent(`agent-${++created}`), resume: async (id) => agent(id) },
+      }),
+      cacheRoot: () => root,
+      toolBatchWindowMs: 0,
+    })
+    const storage = memoryStorage()
+    const request = async (messages: OpenAIMessage[], model = "composer-2.5") =>
+      readSseChunks(
+        await runtime.handleSdkRequest({
+          sessionID: "ses_reuse",
+          kind: "primary",
+          workspace: root,
+          apiKey: "test-key",
+          modelSelection: { id: model },
+          modelLabel: model,
+          body: { messages, tools: [{ type: "function", function: { name: "read" } }] },
+          signal: undefined,
+          storage,
+        }),
+      )
+    return { sent, request, runtime }
+  }
+
+  const user = (content: string): OpenAIMessage => ({ role: "user", content })
+  const ready: OpenAIMessage = { role: "assistant", content: "Ready" }
+  const readTurn = (id: string, content: string): OpenAIMessage[] => [
+    { role: "assistant", content: null, tool_calls: [{ id, function: { name: "read", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: id, content },
+  ]
+
+  test("keeps the agent when only the Cursor model changes", async () => {
+    await using dir = await tmpdir("cursor-reuse-")
+    const cursor = fakeCursor(dir.path)
+    await cursor.request([user("Hi")])
+    await cursor.request([user("Hi"), ready, user("Next")], "claude-opus")
+    expect(cursor.sent).toEqual([
+      { agent: "agent-1", model: "composer-2.5", text: "Hi" },
+      { agent: "agent-1", model: "claude-opus", text: "Next" },
+    ])
+    cursor.runtime.dispose()
+  })
+
+  test("catches the agent up on what another model did since", async () => {
+    await using dir = await tmpdir("cursor-reuse-")
+    const cursor = fakeCursor(dir.path)
+    const long = `${"x".repeat(6_000)}END_OF_RESULT`
+    await cursor.request([user("Hi")])
+    await cursor.request([user("Hi"), ready, user("Look"), ...readTurn("other", long), ready, user("Next")])
+    expect(cursor.sent[1]).toEqual({
+      agent: "agent-1",
+      model: "composer-2.5",
+      text: [
+        "<prior_conversation>\n[user]\nLook",
+        "[assistant called read, other]\n{}",
+        `[tool result other]\n${long}`,
+        "[assistant]\nReady\n</prior_conversation>",
+        "Next",
+      ].join("\n\n"),
+    })
+    cursor.runtime.dispose()
+  })
+
+  test("starts a new agent when another model compacted the history", async () => {
+    await using dir = await tmpdir("cursor-reuse-")
+    const cursor = fakeCursor(dir.path)
+    await cursor.request([user("Hi")])
+    // The second message is an assistant's again, as in the history the first agent has.
+    const compacted = [user("<conversation-checkpoint>"), ...readTurn("other", "RESULT"), user("read")]
+    await cursor.request(compacted)
+    expect(cursor.sent[1]).toEqual({
+      agent: "agent-2",
+      model: "composer-2.5",
+      text: [
+        "<prior_conversation>\n[user]\n<conversation-checkpoint>",
+        "[assistant called read, other]\n{}",
+        "[tool result other]\nRESULT\n</prior_conversation>",
+        "read",
+      ].join("\n\n"),
+    })
+
+    // Reverting to the first history needs the first agent, not the live one that never saw it.
+    await cursor.request([user("Hi"), ready, user("Back")])
+    expect(cursor.sent[2]).toEqual({ agent: "agent-1", model: "composer-2.5", text: "Back" })
+    cursor.runtime.dispose()
+  })
+
+  test("catches an interrupted agent up once, then starts a new one", async () => {
+    await using dir = await tmpdir("cursor-reuse-")
+    const cursor = fakeCursor(dir.path)
+    const messages = [user("Hi")]
+    await cursor.request(messages)
+    for (const id of ["one", "two"]) {
+      messages.push(id === "one" ? ready : { role: "assistant", content: "Interrupted" }, user("read"))
+      await cursor.request(messages)
+      messages.push(...readTurn(id, `RESULT_${id}`))
+    }
+    messages.push(user("Next"))
+    await cursor.request(messages)
+    expect(cursor.sent.map((item) => item.agent)).toEqual(["agent-1", "agent-1", "agent-1", "agent-2"])
+    expect(cursor.sent[2]!.text).toContain("RESULT_one")
+    expect(cursor.sent[3]!.text).toStartWith("<prior_conversation>\n[user]\nHi\n\n[assistant]\nReady")
+    expect(cursor.sent[3]!.text).toContain("RESULT_one")
+    expect(cursor.sent[3]!.text).toContain("RESULT_two")
+    cursor.runtime.dispose()
+  })
+
+  test("starts a new agent after Cursor summarized the old one", async () => {
+    await using dir = await tmpdir("cursor-reuse-")
+    const cursor = fakeCursor(dir.path)
+    const history = [user("Hi"), ready, user("Look"), ...readTurn("a", "RESULT"), user("overflow")]
+    await cursor.request([user("Hi")])
+    await cursor.request(history)
+    await cursor.request([...history, ready, user("Next")])
+    expect(cursor.sent.map((item) => item.agent)).toEqual(["agent-1", "agent-1", "agent-2"])
+    expect(cursor.sent[2]!.text).toContain("[tool result a]\nRESULT")
+    cursor.runtime.dispose()
+  })
+})
+
 describe("Cursor runtime history", () => {
-  test("gives the compaction summary each tool call's name and arguments", async () => {
+  test("gives the compaction summary each tool call's name, arguments and images", async () => {
     let sent: unknown
     const fakeSdk: CursorSdkModule = {
       JsonlLocalAgentStore: class {},
@@ -754,7 +978,7 @@ describe("Cursor runtime history", () => {
       },
     }
     await readSseChunks(
-      await createRuntime({ loadSdk: async () => fakeSdk }).handleSdkRequest({
+      await makeRuntime({ loadSdk: async () => fakeSdk }).handleSdkRequest({
         sessionID: "ses_summary",
         kind: "compaction",
         workspace: ".",
@@ -771,6 +995,13 @@ describe("Cursor runtime history", () => {
               tool_calls: [{ id: "call_ls", function: { name: "shell", arguments: '{"command":"ls"}' } }],
             },
             { role: "tool", tool_call_id: "call_ls", content: "README.md" },
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "chart.png" },
+                { type: "image_url", image_url: { url: PNG_DATA_URL } },
+              ],
+            },
             { role: "user", content: "Summarize the conversation" },
           ],
         },
@@ -778,15 +1009,17 @@ describe("Cursor runtime history", () => {
         storage: memoryStorage(),
       }),
     )
-    expect(sent).toBe(
-      [
+    expect(sent).toEqual({
+      text: [
         "Be brief.",
         "[user]\nList files",
         '[assistant called shell, call_ls]\n{"command":"ls"}',
         "[tool result call_ls]\nREADME.md",
+        "[tool attachments]\nchart.png\n[Attached image 1]",
         "[user]\nSummarize the conversation",
       ].join("\n\n"),
-    )
+      images: [{ data: PNG_BASE64, mimeType: "image/png" }],
+    })
   })
 
   test("labels the interrupted tool turn when the same agent continues after its run was cancelled", async () => {
@@ -823,7 +1056,7 @@ describe("Cursor runtime history", () => {
         },
       },
     }
-    const runtime = createRuntime({ loadSdk: async () => fakeSdk, cacheRoot: () => dir.path, toolBatchWindowMs: 0 })
+    const runtime = makeRuntime({ loadSdk: async () => fakeSdk, cacheRoot: () => dir.path, toolBatchWindowMs: 0 })
     const storage = memoryStorage()
     const request = async (messages: OpenAIMessage[]) =>
       readSseChunks(
@@ -876,7 +1109,7 @@ describe("Cursor runtime history", () => {
     const bin = path.join(dir.path, "cursor-agent")
     await Bun.write(bin, `#!/bin/sh\ncat > "$0.prompt"\necho '{"type":"result","session_id":"cli-1"}'\n`)
     await chmod(bin, 0o755)
-    const runtime = createRuntime({
+    const runtime = makeRuntime({
       loadSdk: async () => {
         throw new Error("unexpected SDK load")
       },

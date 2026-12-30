@@ -8,6 +8,8 @@ import {
   createTurnSseResponse,
   extractPlainText,
   extractTextAndSdkImages,
+  fitToolResult,
+  hashHistory,
   jsonErrorResponse,
   matchTrailingToolTurn,
   parseDataImageUrl,
@@ -45,7 +47,7 @@ const DEFAULT_PARKED_RUN_TIMEOUT_MS = 10 * 60 * 1000
 
 export type CursorStorage = {
   get(key: string): Promise<unknown>
-  set(key: string, value: unknown): Promise<void>
+  set(key: string, value: PersistedSessionState): Promise<void>
   remove?(key: string): Promise<void>
 }
 
@@ -53,15 +55,20 @@ export type PersistedSessionState = {
   backend: "sdk" | "cli"
   agentId: string
   syncedCount: number
+  /** `hashHistory` of the messages before the agent's last reply. */
+  historyHash: string
   workspace: string
 }
+
+/** `runs` counts the runs started on the agent since its last reply. It is not persisted. */
+type SessionState = PersistedSessionState & { runs?: number }
 
 type ActiveRun = {
   sessionID: string
   run: Run
   agent: SDKAgent
   workspace: string
-  latestNonSystemCount: number
+  history: readonly OpenAIMessage[]
   sink?: ActiveTurnSink
   pendingTools: Map<string, PendingToolCall>
   queuedToolCalls: QueuedToolCall[]
@@ -70,6 +77,7 @@ type ActiveRun = {
   bufferedEvents: Array<{ kind: "thinking" | "text"; text: string }>
   usage: RunUsageTracker
   hadToolCalls: boolean
+  summarized: boolean
   finished: boolean
   finishError?: string
   cancelled: boolean
@@ -77,6 +85,7 @@ type ActiveRun = {
 
 export type CursorRuntimeDeps = {
   readonly loadSdk: () => Promise<CursorSdkModule>
+  readonly truncateToolOutput: (text: string, maxBytes: number) => Promise<string>
   readonly cacheRoot?: () => string
   readonly env?: () => NodeJS.ProcessEnv
   readonly toolBatchWindowMs?: number
@@ -93,6 +102,7 @@ function isPersistedSessionState(raw: unknown): raw is PersistedSessionState {
     (raw.backend === "sdk" || raw.backend === "cli") &&
     typeof raw.agentId === "string" &&
     typeof raw.syncedCount === "number" &&
+    typeof raw.historyHash === "string" &&
     typeof raw.workspace === "string"
   )
 }
@@ -144,6 +154,21 @@ function parseTokenUsage(raw: unknown): TokenUsage | undefined {
   return { ...base, totalTokens }
 }
 
+/** Whether the agent in `state` holds the start of `nonSystem`, so that only the messages after it must be sent. */
+function canContinue(
+  state: SessionState | undefined,
+  backend: PersistedSessionState["backend"],
+  workspace: string,
+  nonSystem: readonly OpenAIMessage[],
+): state is SessionState {
+  if (state?.backend !== backend || state.workspace !== workspace) return false
+  // An interrupted run leaves its messages with the agent, and the next run sends them again. Repeating that fills the
+  // agent's context with copies until Cursor or OpenCode has to summarize it, so the second time starts a new agent.
+  if ((state.runs ?? 0) > 1) return false
+  if (nonSystem.length <= state.syncedCount || nonSystem[state.syncedCount - 1]?.role !== "assistant") return false
+  return hashHistory(nonSystem.slice(0, state.syncedCount - 1)) === state.historyHash
+}
+
 function safeKey(input: string): string {
   return input.replace(/[^a-zA-Z0-9._-]/g, "_")
 }
@@ -185,7 +210,7 @@ function extractCliContent(content: OpenAIMessage["content"], tempFiles: string[
 }
 
 export function createRuntime(deps: CursorRuntimeDeps) {
-  const sessionStates = new Map<string, PersistedSessionState>()
+  const sessionStates = new Map<string, SessionState>()
   const liveAgents = new Map<string, { agent: SDKAgent; workspace: string; apiKey: string }>()
   const activeRuns = new Map<string, ActiveRun>()
   const toolBatchWindowMs = deps.toolBatchWindowMs ?? DEFAULT_TOOL_BATCH_WINDOW_MS
@@ -199,10 +224,7 @@ export function createRuntime(deps: CursorRuntimeDeps) {
     return new sdk.JsonlLocalAgentStore(dir)
   }
 
-  async function loadSessionState(
-    storage: CursorStorage,
-    sessionID: string,
-  ): Promise<PersistedSessionState | undefined> {
+  async function loadSessionState(storage: CursorStorage, sessionID: string): Promise<SessionState | undefined> {
     const cached = sessionStates.get(sessionID)
     if (cached) return cached
     try {
@@ -215,6 +237,11 @@ export function createRuntime(deps: CursorRuntimeDeps) {
       // ignore corrupt or unreadable storage entries
     }
     return undefined
+  }
+
+  function forgetSessionState(sessionID: string, storage: CursorStorage): void {
+    sessionStates.delete(sessionID)
+    if (storage.remove) void storage.remove(`session:${sessionID}`).catch(() => {})
   }
 
   function cancelActiveRun(sessionID: string, reason = "Cancelled by user"): void {
@@ -364,6 +391,14 @@ export function createRuntime(deps: CursorRuntimeDeps) {
           continue
         }
 
+        // Cursor replaced the agent's history with its own summary. OpenCode still has all of it, so the next turn
+        // starts a new agent.
+        if (ev.type === "summary" && ev.status === "completed") {
+          active.summarized = true
+          forgetSessionState(active.sessionID, storage)
+          continue
+        }
+
         if (ev.type === "status" && ev.status === "ERROR") {
           active.finishError = typeof ev.message === "string" && ev.message ? ev.message : "Cursor SDK run failed"
         }
@@ -385,11 +420,12 @@ export function createRuntime(deps: CursorRuntimeDeps) {
         activeRuns.delete(active.sessionID)
       }
 
-      if (!active.cancelled && !active.finishError) {
+      if (!active.cancelled && !active.finishError && !active.summarized) {
         const nextState: PersistedSessionState = {
           backend: "sdk",
           agentId: active.agent.agentId,
-          syncedCount: active.latestNonSystemCount + 1,
+          syncedCount: active.history.length + 1,
+          historyHash: hashHistory(active.history),
           workspace: active.workspace,
         }
         sessionStates.set(active.sessionID, nextState)
@@ -411,15 +447,19 @@ export function createRuntime(deps: CursorRuntimeDeps) {
     workspace: string,
     apiKey: string,
     modelSelection: ModelSelection,
-    canContinue: boolean,
-    prevState: PersistedSessionState | undefined,
+    state: SessionState | undefined,
     customTools: Record<string, SDKCustomTool>,
   ): Promise<{ agent: SDKAgent; isFresh: boolean }> {
     const hasTools = Object.keys(customTools).length > 0
     const enabledTools = hasTools ? ["mcp"] : []
     const cached = liveAgents.get(sessionID)
 
-    if (canContinue && cached && cached.workspace === workspace && cached.apiKey === apiKey) {
+    if (
+      cached &&
+      cached.agent.agentId === state?.agentId &&
+      cached.workspace === workspace &&
+      cached.apiKey === apiKey
+    ) {
       return { agent: cached.agent, isFresh: false }
     }
 
@@ -430,9 +470,9 @@ export function createRuntime(deps: CursorRuntimeDeps) {
 
     const store = storeForSession(sdk, sessionID)
 
-    if (canContinue && prevState?.backend === "sdk" && prevState.workspace === workspace) {
+    if (state) {
       try {
-        const resumed = await sdk.Agent.resume(prevState.agentId, {
+        const resumed = await sdk.Agent.resume(state.agentId, {
           apiKey,
           model: modelSelection,
           tools: enabledTools,
@@ -480,7 +520,8 @@ export function createRuntime(deps: CursorRuntimeDeps) {
       .map((m) => extractPlainText(m.content).trim())
       .filter(Boolean)
     const nonSystem = messages.filter((m) => m.role !== "system")
-    const promptBody = renderMessages(nonSystem)
+    const images: SDKImage[] = []
+    const promptBody = renderMessages(nonSystem, (content) => extractTextAndSdkImages(content, images))
     const prompt = (systemTexts.length > 0 ? `${systemTexts.join("\n\n")}\n\n${promptBody}` : promptBody).trim() || "Continue."
 
     let agent: SDKAgent
@@ -493,7 +534,7 @@ export function createRuntime(deps: CursorRuntimeDeps) {
         tools: [],
         local: { cwd: workspace, store },
       })
-      run = await agent.send(prompt, {
+      run = await agent.send(images.length > 0 ? { text: prompt, images } : prompt, {
         onDelta: ({ update }) => {
           if (update.type === "model-call-completed" && "usage" in update) {
             const parsed = parseModelCallUsage(update.usage)
@@ -605,7 +646,7 @@ export function createRuntime(deps: CursorRuntimeDeps) {
           clearTimeout(existingRun.parkedTimer)
           existingRun.parkedTimer = undefined
         }
-        existingRun.latestNonSystemCount = nonSystem.length
+        existingRun.history = nonSystem
         const toolContents = buildToolResultContents(trailingTurn, existingRun.pendingTools)
 
         return createTurnSseResponse(
@@ -625,7 +666,10 @@ export function createRuntime(deps: CursorRuntimeDeps) {
               const content = toolContents.get(id) ?? [
                 { type: "text", text: extractPlainText(toolMsg.content) || "(empty tool output)" },
               ]
-              pending.resolve({ content })
+              void fitToolResult(content, deps.truncateToolOutput).then(
+                (fitted) => pending.resolve({ content: fitted }),
+                pending.reject,
+              )
             }
             // Unblock any remaining tool calls from the same batch if host skipped them. Calls still queued missed that
             // batch, so the host has not seen them yet; they go out through the sink attached above.
@@ -650,13 +694,7 @@ export function createRuntime(deps: CursorRuntimeDeps) {
 
     // 2. Start a new SDK turn, reusing the durable SDKAgent when conversation continues linearly.
     const prevState = await loadSessionState(input.storage, input.sessionID)
-    const canContinue =
-      prevState !== undefined &&
-      prevState.backend === "sdk" &&
-      prevState.workspace === input.workspace &&
-      nonSystem.length > prevState.syncedCount &&
-      prevState.syncedCount > 0 &&
-      nonSystem[prevState.syncedCount - 1]?.role === "assistant"
+    const state = canContinue(prevState, "sdk", input.workspace, nonSystem) ? prevState : undefined
 
     let activeRef: ActiveRun | undefined
     const customTools = buildCustomToolsBridge(input.body.tools, () => activeRef)
@@ -671,8 +709,7 @@ export function createRuntime(deps: CursorRuntimeDeps) {
         input.workspace,
         input.apiKey,
         input.modelSelection,
-        canContinue,
-        prevState,
+        state,
         customTools,
       )
       agent = res.agent
@@ -682,12 +719,13 @@ export function createRuntime(deps: CursorRuntimeDeps) {
     }
 
     let sendPayload: { text: string; images: SDKImage[] }
-    if (!isFresh && canContinue && prevState) {
-      const deltaMsgs = nonSystem.slice(prevState.syncedCount)
-      sendPayload = {
-        text: renderDelta(deltaMsgs) || "Continue.",
-        images: deltaMsgs.flatMap((msg) => extractTextAndSdkImages(msg.content).images),
-      }
+    if (!isFresh && state) {
+      const images: SDKImage[] = []
+      const delta = renderDelta(nonSystem.slice(state.syncedCount), (content) =>
+        extractTextAndSdkImages(content, images),
+      )
+      sendPayload = { text: delta || "Continue.", images }
+      sessionStates.set(input.sessionID, { ...state, runs: (state.runs ?? 0) + 1 })
     } else {
       sendPayload = buildFreshSdkPayload(messages, hasCustomTools)
     }
@@ -720,12 +758,13 @@ export function createRuntime(deps: CursorRuntimeDeps) {
       run,
       agent,
       workspace: input.workspace,
-      latestNonSystemCount: nonSystem.length,
+      history: nonSystem,
       pendingTools: new Map(),
       queuedToolCalls: [],
       bufferedEvents: [],
       usage: runUsage,
       hadToolCalls: false,
+      summarized: false,
       finished: false,
       cancelled: false,
     }
@@ -767,13 +806,6 @@ export function createRuntime(deps: CursorRuntimeDeps) {
 
     const prev = input.kind === "primary" ? await loadSessionState(input.storage, input.sessionID) : undefined
     const nonSystem = input.messages.filter((m) => m.role !== "system")
-    const canResume =
-      input.kind === "primary" &&
-      prev?.backend === "cli" &&
-      prev.workspace === input.workspace &&
-      nonSystem.length > prev.syncedCount &&
-      prev.syncedCount > 0 &&
-      nonSystem[prev.syncedCount - 1]?.role === "assistant"
 
     const textOf = (content: OpenAIMessage["content"]) => extractCliContent(content, tempFiles)
     let prompt: string
@@ -785,7 +817,7 @@ export function createRuntime(deps: CursorRuntimeDeps) {
         .filter(Boolean)
       const bodyText = renderMessages(nonSystem, textOf)
       prompt = (sys.length > 0 ? `${sys.join("\n\n")}\n\n${bodyText}` : bodyText).trim() || "Continue."
-    } else if (canResume && prev) {
+    } else if (canContinue(prev, "cli", input.workspace, nonSystem)) {
       resumeId = prev.agentId
       prompt = renderDelta(nonSystem.slice(prev.syncedCount), textOf) || "Continue."
     } else {
@@ -908,6 +940,7 @@ export function createRuntime(deps: CursorRuntimeDeps) {
                 backend: "cli",
                 agentId: capturedId,
                 syncedCount: nonSystem.length + 1,
+                historyHash: hashHistory(nonSystem),
                 workspace: input.workspace,
               }
               sessionStates.set(input.sessionID, nextState)
@@ -953,8 +986,7 @@ export function createRuntime(deps: CursorRuntimeDeps) {
       liveAgents.delete(sessionID)
       cached.agent.close()
     }
-    sessionStates.delete(sessionID)
-    if (storage.remove) void storage.remove(`session:${sessionID}`).catch(() => {})
+    forgetSessionState(sessionID, storage)
   }
 
   function dispose(): void {

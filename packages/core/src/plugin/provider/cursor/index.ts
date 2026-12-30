@@ -3,6 +3,7 @@ import { Provider } from "@opencode/schema/provider"
 import { Npm } from "@opencode/util/npm"
 import { Effect, FiberHandle, Option, Semaphore, Stream } from "effect"
 import { Environment } from "../../../environment/index.js"
+import { ToolOutput } from "../../../tool-output.js"
 import type { PluginInternal } from "../../internal.js"
 import { activeCredential } from "../credential-settings.js"
 import {
@@ -50,8 +51,11 @@ export const make = (deps: CursorPluginDeps = {}) =>
         remove: (key) => run(ctx.storage.remove(key)),
       }
 
+      const toolOutput = yield* ToolOutput.Service
       const runtime = createRuntime({
         loadSdk,
+        truncateToolOutput: (text, maxBytes) =>
+          run(ToolOutput.truncateText(toolOutput, text, { maxLines: Infinity, maxBytes })),
         cacheRoot: deps.cacheRoot,
         env,
         toolBatchWindowMs: deps.toolBatchWindowMs,

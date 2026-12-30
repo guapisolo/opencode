@@ -26,9 +26,13 @@ Check `packages/core/src/plugin/provider.ts`, `packages/core/src/plugin/provider
 
 [PR #1](https://github.com/guapisolo/opencode/pull/1). Associate synthetic attachments such as images and PDFs with their original tool calls and resume the waiting SDK request without restarting or looping. Parallel tool calls can reach the bridge in several batches. Run each call once and return its real result to the same request. A genuine new prompt can interrupt it. Release resources when a session is deleted or the plugin unloads. Account for usage per model call without counting cumulative totals repeatedly across steps.
 
-When a request starts a new Cursor agent, including one that writes a compaction summary, or continues one after an interrupted run, send the full text of every message the agent has not seen. Never shorten it. Keep each tool call's name, arguments and ID with its result. Label roles so that assistant text and tool output never read as the user's prompt.
+When a request starts a new Cursor agent, including one that writes a compaction summary, or continues one after an interrupted run, send the full text and the images of every message the agent has not seen. Never shorten it. Keep each tool call's name, arguments and ID with its result. Label roles so that assistant text and tool output never read as the user's prompt.
 
-Check attachment matching, cancellation, usage events and `renderMessages` in `packages/core/src/plugin/provider/cursor/{protocol,runtime}.ts` and the media, multi-step, tool batch and history cases in `packages/core/test/plugin/provider-cursor.test.ts`.
+Continue an agent, also with another Cursor model, only while it holds the start of OpenCode's current history. Compaction, undo and turns on another provider can change that history without changing its length, and Cursor can replace an agent's history with its own summary. Start a new agent in those cases. Also start one when two runs in a row are interrupted, because every catch-up repeats messages the agent already has and fills its context.
+
+Cursor hides a tool result from the model once its text passes 40,000 UTF-8 bytes and shows only a file path. OpenCode allows 50 KiB. Send the start and end of such a result to the running agent, with a note that names the file holding the full text. OpenCode's own history keeps the whole result.
+
+Check attachment matching, cancellation, usage events, `renderMessages`, `hashHistory`, `fitToolResult` and `canContinue` in `packages/core/src/plugin/provider/cursor/{protocol,runtime}.ts` and the media, multi-step, tool batch, tool result size, agent reuse and history cases in `packages/core/test/plugin/provider-cursor.test.ts`. The cut itself is `truncate` in `packages/core/src/tool-output.ts`.
 
 ## F03 Independent projects under container directories
 

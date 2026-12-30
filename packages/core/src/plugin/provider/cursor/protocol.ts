@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import type {
   ModelCallCompletedUpdate,
   SDKCustomToolContent,
@@ -83,6 +83,11 @@ export type TrailingToolTurn = {
   readonly systemUpdates: string[]
 }
 
+// Cursor shows the model only the path of a file it wrote when the text of a tool result is longer than this.
+const MAX_TOOL_RESULT_BYTES = 40_000
+// Leaves room for OpenCode's note about the cut.
+const CUT_TOOL_RESULT_BYTES = 39_000
+
 const DATA_IMAGE_URL = /^data:(image\/[a-zA-Z0-9+.-]+);base64,([\s\S]+)$/i
 const FILE_EXTENSION = /\.[a-z0-9]{1,8}$/i
 const SSE_ENCODER = new TextEncoder()
@@ -142,27 +147,21 @@ export function parseDataImageUrl(url: string): { readonly mimeType: string; rea
   return { mimeType: match[1].toLowerCase(), data }
 }
 
-export function extractTextAndSdkImages(content: OpenAIMessage["content"]): { text: string; images: SDKImage[] } {
-  if (!content) return { text: "", images: [] }
-  if (typeof content === "string") return { text: content, images: [] }
-  const textParts: string[] = []
-  const images: SDKImage[] = []
-  for (const part of content) {
-    if (part.type === "text" && typeof part.text === "string") {
-      textParts.push(part.text)
-      continue
-    }
-    if (part.type === "image_url" && part.image_url?.url) {
-      const url = part.image_url.url
+/** Returns a message's text and adds its images to `images`, leaving a numbered note where each one was. */
+export function extractTextAndSdkImages(content: OpenAIMessage["content"], images: SDKImage[]): string {
+  if (!content) return ""
+  if (typeof content === "string") return content
+  return content
+    .flatMap((part) => {
+      if (part.type === "text" && typeof part.text === "string") return [part.text]
+      const url = part.type === "image_url" ? part.image_url?.url : undefined
+      if (!url) return []
       const inline = parseDataImageUrl(url)
-      if (inline) {
-        images.push({ mimeType: inline.mimeType, data: inline.data })
-        continue
-      }
-      if (/^https?:\/\//i.test(url)) images.push({ url })
-    }
-  }
-  return { text: textParts.join("\n"), images }
+      if (!inline && !/^https?:\/\//i.test(url)) return []
+      images.push(inline ? { mimeType: inline.mimeType, data: inline.data } : { url })
+      return [`[Attached image ${images.length}]`]
+    })
+    .join("\n")
 }
 
 export function extractPlainText(content: OpenAIMessage["content"]): string {
@@ -421,6 +420,19 @@ export function buildToolResultContents(
   return result
 }
 
+/** Cuts a tool result Cursor would hide from the model. `truncate` keeps the start and end and saves the full text. */
+export async function fitToolResult(
+  content: SDKCustomToolContent[],
+  truncate: (text: string, maxBytes: number) => Promise<string>,
+): Promise<SDKCustomToolContent[]> {
+  const text = content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n\n")
+  if (Buffer.byteLength(text) <= MAX_TOOL_RESULT_BYTES) return content
+  return [
+    { type: "text", text: await truncate(text, CUT_TOOL_RESULT_BYTES) },
+    ...content.filter((part) => part.type !== "text"),
+  ]
+}
+
 function resolveAttachmentTargetId(
   label: string | undefined,
   matching: readonly OpenAIMessage[],
@@ -442,6 +454,21 @@ function resolveAttachmentTargetId(
 }
 
 /**
+ * Identifies the text of a history. Compaction, undo and turns on another model all change it, sometimes without
+ * changing how many messages it has.
+ */
+export function hashHistory(messages: readonly OpenAIMessage[]): string {
+  const text = messages.map((msg) => [msg.role, extractPlainText(msg.content), msg.tool_call_id, msg.tool_calls])
+  return createHash("sha256").update(JSON.stringify(text)).digest("hex")
+}
+
+function isToolAttachments(messages: readonly OpenAIMessage[], index: number): boolean {
+  const msg = messages[index]
+  if (!msg || messages[index - 1]?.role !== "tool") return false
+  return parseSyntheticToolAttachments(msg, collectTrailingToolMessages(messages, index - 1), new Map()) !== undefined
+}
+
+/**
  * Renders messages as labeled text with each tool call's name and arguments. OpenCode's compaction already bounds the
  * history it sends, so nothing is shortened here.
  */
@@ -450,11 +477,11 @@ export function renderMessages(
   textOf: (content: OpenAIMessage["content"]) => string = extractPlainText,
 ): string {
   return messages
-    .flatMap((msg) => {
+    .flatMap((msg, index) => {
       const text = textOf(msg.content).trim()
       if (msg.role === "tool") return [`[tool result ${msg.tool_call_id ?? ""}]\n${text || "(empty tool output)"}`]
       return [
-        ...(text ? [`[${msg.role}]\n${text}`] : []),
+        ...(text ? [`[${isToolAttachments(messages, index) ? "tool attachments" : msg.role}]\n${text}`] : []),
         // Past tense, so the model reads these as history rather than as a syntax for calling tools.
         ...(msg.tool_calls ?? []).map(
           (call) =>
@@ -474,7 +501,7 @@ export function renderConversation(
   textOf: (content: OpenAIMessage["content"]) => string = extractPlainText,
 ): string {
   const last = messages.at(-1)
-  const prompt = last?.role === "user" ? last : undefined
+  const prompt = last?.role === "user" && !isToolAttachments(messages, messages.length - 1) ? last : undefined
   const history = renderMessages(prompt ? messages.slice(0, -1) : messages, textOf)
   const request = prompt ? textOf(prompt.content).trim() : "Continue from where the conversation above stopped."
   if (!history) return prompt ? request : ""
@@ -511,13 +538,11 @@ export function buildFreshSdkPayload(
     sections.push(`<opencode_host_instructions>${toolNote}\n${systemTexts.join("\n\n")}\n</opencode_host_instructions>`)
   }
 
-  const conversation = renderConversation(nonSystem)
+  const images: SDKImage[] = []
+  const conversation = renderConversation(nonSystem, (content) => extractTextAndSdkImages(content, images))
   if (conversation) sections.push(conversation)
 
-  return {
-    text: sections.join("\n\n").trim() || "Continue.",
-    images: extractTextAndSdkImages(nonSystem.at(-1)?.content).images,
-  }
+  return { text: sections.join("\n\n").trim() || "Continue.", images }
 }
 
 function sseBytes(payload: unknown): Uint8Array {
